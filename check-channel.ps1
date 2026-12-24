@@ -13,9 +13,18 @@ param(
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 
+# Codex adds its own node, git and codex to the PATH of everything it runs. Claude and the user's own
+# windows never see those, so they do not count as being on this computer.
+$env:Path = @($env:Path -split ';' | Where-Object { $_ -notmatch '\\AppData\\Local\\OpenAI\\Codex\\bin\\|\\codex-runtimes\\|\\WindowsApps\\OpenAI\.Codex_' }) -join ';'
+
+# Where this folder really is. It can have another name as well, through a link or a mapped drive, and
+# Codex writes down the real one.
+$Here = try { & node.exe -e 'try{console.log(require(''fs'').realpathSync.native(process.argv[1]))}catch{}' $PSScriptRoot } catch { }
+if (!$Here -or !(Test-Path -LiteralPath $Here -PathType Container)) { $Here = $PSScriptRoot }
+
 # The two third-party plugins are downloaded here at these exact commits. They are not part of
 # this project. A digest covers every path and byte below Folder, see Get-TreeDigest.
-$Pinned = Join-Path $PSScriptRoot 'pinned'
+$Pinned = Join-Path $Here 'pinned'
 $BridgeSource = Join-Path $Pinned 'multi-agent-bridge-2.1.1'
 $BridgePlugin = Join-Path $BridgeSource 'plugins\multi-agent-bridge'
 $OfficialSource = Join-Path $Pinned 'codex-plugin-cc-1.0.6'
@@ -25,11 +34,11 @@ $Upstream = @(
   @{ Folder = $OfficialSource; Repo = 'openai/codex-plugin-cc'; Tag = 'v1.0.6'; Commit = 'db52e28f4d9ded852ab3942cea316258ae4ef346'
     From = 'plugins\codex'; Plugin = 'plugins\codex'; Digest = 'cb3a05de135aa4be0c8b6f244bb86cb2266fe2b321f15d1332a53143f9f02cba' }
 )
-$OpenerSource = Join-Path $PSScriptRoot 'plugin'
-$Adapter = Join-Path $PSScriptRoot 'section\apply-companion.mjs'
-$Sidebar = Join-Path $PSScriptRoot 'section\check-codex.mjs'
-$Shim = Join-Path $PSScriptRoot 'shim\codex-shim.cs'
-$RuleTemplate = Join-Path $PSScriptRoot 'rules\collaboration.md'
+$OpenerSource = Join-Path $Here 'plugin'
+$Adapter = Join-Path $Here 'section\apply-companion.mjs'
+$Sidebar = Join-Path $Here 'section\check-codex.mjs'
+$Shim = Join-Path $Here 'shim\codex-shim.cs'
+$RuleTemplate = Join-Path $Here 'rules\collaboration.md'
 $Section = 'Claude 与 Codex 协作'
 # What this project writes into a rule file stands between these two marks. Everything outside them
 # is the user's. Inside it may be changed as well, and what was changed is kept.
@@ -58,6 +67,7 @@ $OldData = 'codex-claude-desktop-bridge', 'claude-codex-bridge' | ForEach-Object
 $Desk = Join-Path $ShareRoot 'codex-review\desk'
 # The rules can hold private notes, so their copies stay in the user's own profile.
 $RuleCopy = Join-Path $ShareRoot 'codex-review\rules'
+$OneWayOnly = '审核不受影响，但 Claude 里 /codex: 开头的命令现在用不了。'
 
 # The three plugins in Claude. From is what gets registered, Folder the plugin's place in it when
 # that is a folder, and Stock what its files must equal. The adapter checks the official one itself.
@@ -98,7 +108,8 @@ function Read-Json([string]$Path) {
 
 function Test-Damaged([string]$Path) {
   $text = Read-Text $Path
-  if ([string]::IsNullOrWhiteSpace($text)) { return $false }
+  # Claude can start with empty settings, but not with an empty list of sources.
+  if ([string]::IsNullOrWhiteSpace($text)) { return $Path -eq $Known -and (Test-Path -LiteralPath $Path -PathType Leaf) }
   try { return (ConvertFrom-JsonText $text) -isnot [Collections.IDictionary] } catch { return $true }
 }
 
@@ -184,7 +195,7 @@ function Set-RuleBlock([string]$Text, [string]$Block) {
 # The rules name this folder. After it is moved they would lead to the old place.
 function Update-RulePlace([string]$Text) {
   $old = [regex]::Match($Text, '`([A-Za-z]:\\[^`]*)\\check-channel\.ps1`').Groups[1].Value
-  if ($old -and !(Test-SamePath $old $PSScriptRoot)) { return $Text.Replace("$old\", "$PSScriptRoot\") }
+  if ($old -and !(Test-SamePath $old $Here)) { return $Text.Replace("$old\", "$Here\") }
   return $Text
 }
 
@@ -237,8 +248,11 @@ function Save-RuleCopy {
 #endregion
 #region Programs
 
-function Get-Program([string]$Name) {
-  $command = Get-Command "$Name.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+function Get-Program([string]$Name, [switch]$Bundled) {
+  # The codex.exe this project adds only starts the one of the desktop app, so it is passed over here.
+  $command = if (!$Bundled) {
+    Get-Command "$Name.exe" -CommandType Application -All -ErrorAction SilentlyContinue | Where-Object { $_.Source -ne "$env:USERPROFILE\.local\bin\codex.exe" } | Select-Object -First 1
+  }
   if ($command) { return $command.Source }
   $places = @{
     claude = "$env:LOCALAPPDATA\Claude-Data\*\claude-code\*\*\claude.exe", "$env:LOCALAPPDATA\Claude-Data\*\claude-code\*\claude.exe", "$env:APPDATA\Claude\claude-code\*\claude.exe"
@@ -257,15 +271,17 @@ function Invoke-Program([string]$Path, [string[]]$Arguments, [int]$Seconds = 120
   $start.StandardOutputEncoding = [Text.Encoding]::UTF8; $start.StandardErrorEncoding = [Text.Encoding]::UTF8
   # The programs must change the same folders this script checks. Codex finds its default
   # folder without asking USERPROFILE, so it is always told. Claude would look elsewhere
-  # for its other files when its default folder is named, so that one stays unset.
-  $start.EnvironmentVariables['CODEX_HOME'] = $CodexHome
-  $start.EnvironmentVariables.Remove('CLAUDE_CONFIG_DIR')
+  # for its other files when its default folder is named, so that one stays unset. Both are passed
+  # on from here: .NET cannot take in an environment with https_proxy and HTTPS_PROXY, as Git Bash has it.
+  $env:CODEX_HOME = $CodexHome; $env:CLAUDE_CONFIG_DIR = $null
+  # Claude also goes by the settings of the project it is started in, so that is always this folder.
+  $start.WorkingDirectory = $Here
   $process = [Diagnostics.Process]::Start($start)
   try {
     $process.StandardInput.Close()
     $texts = [Threading.Tasks.Task[]]@($process.StandardOutput.ReadToEndAsync(), $process.StandardError.ReadToEndAsync())
     if (!$process.WaitForExit($Seconds * 1000)) {
-      $null = & taskkill.exe /PID $process.Id /T /F 2>&1
+      try { $null = & taskkill.exe /PID $process.Id /T /F 2>&1 } catch { } # It can be gone by now.
       return [pscustomobject]@{ Code = -1; Text = "超过 $Seconds 秒没有完成" }
     }
     # A program it left behind can hold these open for ever.
@@ -312,11 +328,22 @@ function Get-Shared([string]$Key) {
   $plugins = Get-Value (Read-Json $Installed) 'plugins'
   $names = @(Get-Keys $plugins) + @(Get-Keys (Get-Value (Read-Json $ClaudeSettings) 'enabledPlugins'))
   $names | Where-Object { $_ -like "*@$(($Key -split '@')[1])" -and $_ -cne $Key } | Select-Object -Unique
-  if (Get-Value $plugins $Key | Where-Object { $_ -and (Get-Value $_ 'scope') -ne 'user' }) { '装在某个项目里的同一个插件' }
+  if (Get-Value $plugins $Key | Where-Object { $_ -and (Get-Value $_ 'scope') -ne 'user' }) { "$Key（装在项目里的那份）" }
 }
 
-function Get-ReplaceAdvice([string[]]$Shared, [bool]$IsKnown = $true) {
-  if ($Shared) { return "同一个来源还有 $($Shared -join '、')，所以这里不会替你换。" }
+# Where a plugin was installed for one project only, and how to get it out of there. Claude keeps the
+# record for good, also when the folder of that project was deleted.
+function Get-ProjectNote([string]$Key) {
+  $record = Get-Value (Read-Json $Installed) 'plugins', $Key | Where-Object { $_ -and (Get-Value $_ 'scope') -ne 'user' } | Select-Object -First 1
+  if (!$record) { return '' }
+  $place = [string](Get-Value $record 'projectPath')
+  if (!$place) { return "$Key 装在某个项目里，那一份要在那个项目里卸。" }
+  if (Test-Path -LiteralPath $place) { return "$Key 装在项目 $place 里，那一份要在那里卸。" }
+  return "$Key 装在项目 $place 里，现在找不到这个文件夹。已经删掉的话，让 Claude 在原来的位置建一个同名的空文件夹，在里面卸掉它，再把空文件夹删掉。"
+}
+
+function Get-ReplaceAdvice([string[]]$Shared, [bool]$IsKnown = $true, [string]$Key = '') {
+  if ($Shared) { return "同一个来源还有 $($Shared -join '、')，所以这里不会替你换。不再用的话，先卸掉，再来一次。" + (@($Shared + $Key | Where-Object { $_ } | ForEach-Object { Get-ProjectNote $_ }) -join '') }
   if (!$IsKnown) { return 'Claude 还没有读过登记的来源，这里换不了。把 Claude 完全退出再打开，再检查一次。' }
   return '想换成核对过的固定版，运行 check-channel.ps1 -Repair -Replace。'
 }
@@ -329,6 +356,14 @@ function Get-PatchState([string]$Node) {
   return ''
 }
 
+# Whether a source is registered and what Claude fetched from it is still on this computer. Without
+# that Claude loads none of its plugins, also when their own files are all there.
+function Test-Source([string]$Market) {
+  $entry = Get-Value (Read-Json $Known) $Market
+  $copy = [string](Get-Value $entry 'installLocation')
+  return (Get-Value $entry 'source') -and (!$copy -or (Test-Path -LiteralPath $copy))
+}
+
 # Whether Claude loads a plugin for every project: it needs a record, a source that is still there
 # and the files. A switch in the settings alone, copied from another computer for one, does nothing.
 function Test-Loads([string]$Key) {
@@ -336,12 +371,25 @@ function Test-Loads([string]$Key) {
   $origin = Get-Value (Read-Json $Known) @(($Key -split '@')[1], 'source')
   $places = @([string](Get-Value $record 'installPath')) + @(if ((Get-Value $origin 'source') -eq 'directory') { [string](Get-Value $origin 'path') })
   # Counted, for a path that is missing is an empty text, and that alone would pass for nothing found.
-  return $origin -and !@($places | Where-Object { !$_ -or !(Test-Path -LiteralPath $_ -PathType Container) }).Count
+  return (Test-Source ($Key -split '@')[1]) -and !@($places | Where-Object { !$_ -or !(Test-Path -LiteralPath $_ -PathType Container) }).Count
+}
+
+# Whether a plugin only shares the name of the extension. It has to bring no hooks either, in its
+# files or from the list of its source: of two plugins with one name Claude runs the hooks of one.
+# What cannot be looked into is taken for the same.
+function Test-Stranger([string]$Key) {
+  $records = @(Get-Value (Read-Json $Installed) 'plugins', $Key | Where-Object { $_ })
+  return $records.Count -and !@($records | Where-Object {
+      $place = [string](Get-Value $_ 'installPath')
+      !$place -or !(Test-Path -LiteralPath $place -PathType Container) -or (Get-Value $_ 'entryDeclarations', 'hooks') -or
+      (Test-Path -LiteralPath "$place\scripts\ask-claude.mjs") -or (Test-Path -LiteralPath "$place\hooks") -or (Get-Value (Read-Json "$place\.claude-plugin\plugin.json") 'hooks')
+    }).Count
 }
 
 # One plugin in Claude. Only a missing one and this project's own copy are ever installed or
-# repaired, and only while nothing else hangs on the same source.
-function Test-ClaudePlugin([string]$Id, [string]$Node) {
+# repaired, and only while nothing else hangs on the same source. Unread is what Claude itself has
+# against one that looks fine: a fault like any other, so whose it is still decides.
+function Test-ClaudePlugin([string]$Id, [string]$Node, [string]$Unread = '') {
   $item = $ClaudePlugins[$Id]
   $short, $market = $item.Key -split '@'
   $settings = Read-Json $ClaudeSettings
@@ -354,27 +402,36 @@ function Test-ClaudePlugin([string]$Id, [string]$Node) {
   $path = [string](Get-Value $record 'installPath')
   # A review needs the bridge and the extension. Without the official plugin only the other direction is missing.
   $stuck = '异常'; $loss = ''
-  if ($Id -eq 'claude-official') { $stuck = '注意'; $loss = '审核不受影响，但 Claude 里 /codex: 开头的命令现在用不了。' }
+  if ($Id -eq 'claude-official') { $stuck = '注意'; $loss = $OneWayOnly }
 
   # The same plugin from elsewhere: switched on for every project, or installed in one of them.
   $others = @(Get-Keys $plugins) + @(Get-Keys $switches) | Where-Object { ($_ -like "$short@*" -and $_ -cne $item.Key) -or ($Id -eq 'claude-bridge' -and $_ -match $OldBridge) } | Select-Object -Unique
+  if ($Id -eq 'opener') { $others = @($others | Where-Object { !(Test-Stranger $_) }) }
   $twins = @($others | Where-Object { (Get-Value $switches $_) -eq $true })
   $nears = @($others | Where-Object { @(Get-Value $plugins $_ | Where-Object { $_ -and (Get-Value $_ 'scope') -ne 'user' }).Count })
   $old = $twins + $nears | Where-Object { $_ -match $OldBridge } | Select-Object -First 1
-  if ($old) { return New-Result "$Id-user" $item.Name '异常' "装着旧版 $old，两版不能同时用，没有改动" ('告诉 Claude：“卸掉插件 {0}，留下它的数据”，再安装一次。装在项目里的，要在那个项目里说。' -f $old) }
+  if ($old) { return New-Result "$Id-user" $item.Name '异常' "装着旧版 $old，两版不能同时用，没有改动" (('告诉 Claude：“卸掉插件 {0}，留下它的数据”，再安装一次。' -f $old) + (Get-ProjectNote $old)) }
   $twin = $twins | Where-Object { Test-Loads $_ } | Select-Object -First 1
   if ($twins -and !$twin) { return New-Result "$Id-user" $item.Name $stuck "设置里开着 $($twins[0])，但它没有装好，没有改动" ($loss + '告诉 Claude：“把插件 {0} 的开关从设置里去掉”，再安装一次。想继续用它，就先把它装好。' -f $twins[0]) }
   $near = $nears | Select-Object -First 1
   if ($Id -eq 'opener' -and ($twin -or $near)) {
-    $other = if ($twin) { $twin } else { "$near（装在某个项目里）" }
-    return New-Result 'opener-user' $item.Name '异常' "已经有另一份扩展 $other，两份会重复开对话" ('原来那份好用就不用装这个项目。想换成这份，告诉 Claude：“卸掉插件 {0}”，再安装一次。装在项目里的，要在那个项目里说。' -f ($twin, $near | Where-Object { $_ } | Select-Object -First 1))
+    $other = if ($twin) { $twin } else { $near }
+    return New-Result 'opener-user' $item.Name '异常' "已经有同名的扩展 $other，两个不能一起用" (('它本来就会自动开对话的话，不用装这个项目。想换成这份，告诉 Claude：“卸掉插件 {0}”，再安装一次。' -f $other) + (Get-ProjectNote $other))
+  }
+  # Claude still lists the extension then, but runs none of it.
+  if ($Id -eq 'opener' -and (Get-Value $settings 'disableAllHooks') -eq $true) {
+    return New-Result 'opener-user' $item.Name '异常' 'Claude 的设置里关掉了全部钩子（disableAllHooks），扩展不会运行，没有改动' '要用的话，告诉 Claude：“把 settings.json 里的 disableAllHooks 去掉”，再来一次。别的钩子也会跟着恢复。'
   }
   if ($twin -and $record -and $isOn -eq $true) { return New-Result "$Id-kept" $item.Name '注意' "和 $twin 同时开着，没有改动" '两份可能互相影响，让 Claude 关掉其中一份。' }
-  if ($twin) { return New-Result "$Id-kept" $item.Name '注意' "已经装着 $twin，没有另装一份" '这个来源没有核对过，一般也能用。' }
+  if ($twin) {
+    $places = @(Get-Value $plugins $twin | Where-Object { (Get-Value $_ 'scope') -eq 'user' } | ForEach-Object { "$(Get-Value $_ 'installPath')\$($item.Needed)" })
+    $isOther = $Id -eq 'claude-official' -and !($places | Where-Object { Test-Path -LiteralPath $_ })
+    return New-Result "$Id-kept" $item.Name '注意' "已经装着 $twin，没有另装一份" $(if ($isOther) { '它只是名字相同，不是 OpenAI 的官方插件。' + $loss + '想装官方的，先卸掉它，再安装一次。' } else { '这个来源没有核对过，一般也能用。' })
+  }
   if ($isOn -eq $false) { return New-Result "$Id-user" $item.Name $stuck '装过，但被关掉了，没有改动' ($loss + '要用的话，告诉 Claude：“打开插件 {0}”。' -f $item.Key) }
   if (!$record -and ($records.Count -or $near)) {
     $other = if ($records.Count) { '只装在某个项目里，没有改动' } else { "只在某个项目里装着 $near，没有另装一份" }
-    return New-Result "$Id-user" $item.Name $stuck $other ($loss + '想让所有项目都能用，先在那个项目里卸掉它，再安装一次。')
+    return New-Result "$Id-user" $item.Name $stuck $other ($loss + '想让所有项目都能用，先卸掉它，再安装一次。' + (Get-ProjectNote $(if ($records.Count) { $item.Key } else { $near })))
   }
 
   # The settings name the source, and the other file is what Claude has made of it.
@@ -387,8 +444,7 @@ function Test-ClaudePlugin([string]$Id, [string]$Node) {
   $isOwn = if ($origins) { !($origins | Where-Object { !(Test-OwnSource $Id $_) }) } else { !$record -or ($item.Stock -and $isSame) }
   # Claude runs a plugin registered from a folder out of that folder, not out of its cache.
   if ($isOwn -and $origin -and $item.Folder) { $path = "$(Get-Value $origin 'path')\$($item.Folder)" }
-  # Without its source Claude does not load a plugin, whatever else is there.
-  $isThere = $record -and $origin -and $isOn -eq $true -and $path -and (Test-Path -LiteralPath "$path\$($item.Needed)" -PathType Leaf)
+  $isThere = !$Unread -and $record -and (Test-Source $market) -and $isOn -eq $true -and $path -and (Test-Path -LiteralPath "$path\$($item.Needed)" -PathType Leaf)
   # Installing the official plugin again replaces its files, so also one that does not load is looked into.
   $isInside = $Id -eq 'claude-official' -and $record -and $isSame -and $path -and (Test-Path -LiteralPath $path -PathType Container)
   $patch = if ($isInside -and $Node) { Get-PatchState $Node } else { '' }
@@ -396,7 +452,7 @@ function Test-ClaudePlugin([string]$Id, [string]$Node) {
   if (!$isOwn -or $patch -ceq 'different' -or ($Id -eq 'claude-official' -and $record -and !$isSame)) {
     # Claude can neither add over nor remove another source that only its settings name.
     $isKnown = $Id -ne 'claude-official' -or $origin -or !$declared -or (Test-OwnSource $Id $declared)
-    $advice = Get-ReplaceAdvice $shared $isKnown
+    $advice = Get-ReplaceAdvice $shared $isKnown $item.Key
     $canReplace = !$shared -and $isKnown
     if (!$isThere -or $patch -ceq 'incomplete') {
       $state = if (!$origins) { '装过，但来源的登记不见了，没有改动' }
@@ -411,16 +467,60 @@ function Test-ClaudePlugin([string]$Id, [string]$Node) {
   $fault = if (!$record) { '没有安装' }
     elseif (!$origin) { '来源的登记不见了' }
     elseif ($item.Folder -and ($origins | Where-Object { !(Test-SamePath (Get-Value $_ 'path') $item.From) })) { '登记的来源不是这个工具文件夹，文件夹可能被移动或改名过' }
+    elseif ($Unread) { "Claude 读不了它，文件可能少了或者坏了（$Unread）" }
     elseif (!$isThere) { '没有启用，或者插件文件不见了' }
     elseif ($patch -ceq 'incomplete') { '少了一些文件' }
     elseif ($item.Stock -and !(Test-SameTree $item.Stock $path)) { '内容和这个工具文件夹里的不一样，可能被改过，或者工具更新过' }
   if (!$fault) { return New-Result $Id $item.Name '正常' "固定版 $($item.Version)" '' $false $patch }
-  if ($shared) { return New-Result "$Id-user" $item.Name $stuck "$fault，没有改动" ($loss + (Get-ReplaceAdvice $shared)) }
+  # The bridge is registered from the same folder once more, which takes nothing away from the others.
+  # The extension comes with a new folder, and the official plugin with a new copy of its source.
+  if ($shared -and !($Unread -and $Id -eq 'claude-bridge')) { return New-Result "$Id-user" $item.Name $stuck "$fault，没有改动" ($loss + (Get-ReplaceAdvice $shared $true $item.Key)) }
   # Before the first download nobody can tell what is in it. A repair downloads first and then looks again.
   if ($isInside -and !$patch -and (Test-Upstream ($Upstream | Where-Object { $_.Folder -eq $OfficialSource }))) {
     return New-Result "$Id-user" $item.Name $stuck "$fault，又看不出里面有没有改过的内容，没有改动" ($loss + (Get-ReplaceAdvice)) $true
   }
   return New-Result $Id $item.Name '异常' $fault
+}
+
+# What Claude itself makes of its plugins, or $null when it does not say. The one in the desktop app
+# is asked first: another one on this computer can be older and know fewer settings.
+function Get-ClaudeList {
+  $claude = @((Get-Program 'claude' -Bundled), (Get-Program 'claude') | Where-Object { $_ })[0]
+  if (!$claude) { return $null }
+  $seen = try { Invoke-Program $claude @('plugin', 'list', '--json') 60 } catch { return $null } # Not fully downloaded yet, for one.
+  $list = [regex]::Match($seen.Text, '(?s)(?<=^|\n)\[\s*(\]|\{.*\}\s*\])')
+  if ($seen.Code -ne 0 -or !$list.Success) { return $null }
+  try { return , @(ConvertFrom-JsonText $list.Value) } catch { return $null }
+}
+
+# Claude can refuse what this script reads without trouble: over one wrong value it leaves out all of
+# its settings. So its own list has the last word on a plugin that looks fine.
+function Confirm-Loaded($Result, $List, [string]$Node) {
+  $isKept = $Result.Id -like '*-kept'
+  if (($Result.State -ne '正常' -and !$isKept) -or $null -eq $List) { return $Result }
+  $key = $ClaudePlugins[($Result.Id -replace '-kept$')].Key
+  $on = @($List | Where-Object { (Get-Value $_ 'scope') -eq 'user' -and (Get-Value $_ 'enabled') -eq $true })
+  if ($isKept) {
+    # Left alone: the user's own, or another one that the line names. What Claude has against it is still said.
+    $bad = $on | Where-Object { (Get-Value $_ 'errors') -and ((Get-Value $_ 'id') -ceq $key -or $Result.Detail.Contains([string](Get-Value $_ 'id'))) } | Select-Object -First 1
+    if ($bad) {
+      $Result.Detail += "，但 Claude 说 $(Get-Value $bad 'id') 有错（$(@(Get-Value $bad 'errors')[0])），可能用不了"
+      $Result.Advice = $Result.Advice.Replace('，一般也能用', '')
+    }
+    return $Result
+  }
+  $seen = $on | Where-Object { (Get-Value $_ 'id') -ceq $key } | Select-Object -First 1
+  if ($seen -and !(Get-Value $seen 'errors')) { return $Result }
+  if ($seen) { return Test-ClaudePlugin $Result.Id $Node ([string]@(Get-Value $seen 'errors')[0]) }
+  $stuck = '异常'; $loss = ''
+  if ($Result.Id -eq 'claude-official') { $stuck = '注意'; $loss = $OneWayOnly }
+  return New-Result "$($Result.Id)-user" $Result.Name $stuck 'Claude 没有加载它，没有改动' ($loss + '多半是设置文件里有 Claude 不认的写法，它会因此忽略整个文件。让 Claude 检查 .claude 里的 settings.json，还有 plugins 文件夹里的 installed_plugins.json 和 known_marketplaces.json，修好再检查一次。')
+}
+
+# One plugin the way it is right now, in the eyes of Claude too.
+function Test-Loaded([string]$Id, [string]$Node) {
+  $now = Test-ClaudePlugin $Id $Node
+  if ($now.State -eq '正常') { Confirm-Loaded $now (Get-ClaudeList) $Node } else { $now }
 }
 
 function Test-Upstream($Item, [string]$Folder = $Item.Folder) { (Get-TreeDigest $Folder) -ceq $Item.Digest }
@@ -443,6 +543,7 @@ function Test-CodexFiles([string]$Key) {
 
 function Test-CodexBridge($Settings) {
   $name = 'Codex 里的桥接插件'
+  if (Get-Value $Settings 'isOff') { return New-Result 'codex-bridge-user' $name '异常' 'Codex 的插件功能整个关掉了，没有改动' '要用的话，告诉 Codex：“把 config.toml 里 [features] 下面的 plugins = false 去掉”，再来一次。别的插件也会跟着恢复。' }
   $plugins = Get-Value $Settings 'plugins'
   $isOn = Get-Value $plugins $Bridge
   $old = Get-Keys $plugins | Where-Object { $_ -match $OldBridge -and $plugins[$_] } | Select-Object -First 1
@@ -452,7 +553,7 @@ function Test-CodexBridge($Settings) {
   if ($twins -and !$twin) { return New-Result 'codex-bridge-user' $name '异常' "设置里开着 $($twins[0])，但它没有装好，没有改动" ('告诉 Codex：“卸掉插件 {0}”，再安装一次。想继续用它，就先把它装好。' -f $twins[0]) }
   if ($twin -and $isOn) { return New-Result 'codex-bridge-kept' $name '注意' "和 $twin 同时开着，没有改动" '两份可能互相影响，在 Codex 的插件页面关掉其中一份。' }
   if ($twin) { return New-Result 'codex-bridge-kept' $name '注意' "已经装着 $twin，没有另装一份" '这个来源没有核对过，一般也能用。' }
-  if ($isOn -eq $false) { return New-Result 'codex-bridge-user' $name '异常' '装过，但被关掉了，没有改动' '要用的话，先在 Codex 的插件页面打开它。' }
+  if ($isOn -eq $false) { return New-Result 'codex-bridge-user' $name '异常' '装过，但被关掉了，没有改动' '要用的话，在 Codex 的插件页面打开它，或者告诉 Codex：“把 config.toml 里关掉桥接插件的那几行去掉”，再来一次。' }
 
   $source = Get-Value $Settings 'marketplaces', 'keeveeg'
   $place = [string](Get-Value $source 'source')
@@ -504,7 +605,7 @@ function Test-ClaudeSection([string]$Node) {
 # The adapter changes only the exact upstream 1.0.6. Everything else is left alone.
 function Test-Adapter($Plugin) {
   $name = 'Claude 交给 Codex 的任务自动归类'
-  if ($Plugin.State -ne '正常') { return New-Result 'adapter-kept' $name '注意' '补丁只支持没改过的官方插件 1.0.6，没有打' '不影响审核。只是这些任务可能不会自动进分区，换 Codex 账号后要把 Claude 也重开一次。' }
+  if ($Plugin.State -ne '正常') { return New-Result 'adapter-kept' $name '注意' '官方插件不是没改过的 1.0.6，这次没有打补丁，以前打过的可能还在' '不影响审核。只是这些任务可能不会自动进分区，换 Codex 账号后要把 Claude 也重开一次。' }
   switch ($Plugin.Patch) {
     'enabled' { return New-Result 'adapter' $name '正常' '官方插件 1.0.6 已打好补丁' }
     'stock' { return New-Result 'adapter' $name '异常' '官方插件还没有打补丁，或者补丁被还原了' }
@@ -545,16 +646,19 @@ function Test-Desk {
 function Test-OldData([string]$Node) {
   $name = '旧版残留'
   $found = @($OldData | Where-Object { Test-Path -LiteralPath $_ })
-  if (!$found) { return New-Result 'old' $name '正常' '没有' }
   $variables = 'MULTI_AGENT_BRIDGE_STATE_DIR', 'CLAUDE_CODEX_BRIDGE_STATE_DIR', 'CODEX_CLAUDE_BRIDGE_STATE_DIR'
   # One set after this window was opened counts too: the apps will see it.
   foreach ($one in $variables) { if (![Environment]::GetEnvironmentVariable($one)) { [Environment]::SetEnvironmentVariable($one, [Environment]::GetEnvironmentVariable($one, 'User')) } }
-  $isChosen = ($variables | Where-Object { [Environment]::GetEnvironmentVariable($_) }) -or ($found + $BridgeData | Where-Object { (Get-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue).LinkType })
+  $set = @($variables | Where-Object { [Environment]::GetEnvironmentVariable($_) })
+  if (!$found -and !$set) { return New-Result 'old' $name '正常' '没有' }
+  $isChosen = $set -or ($found + $BridgeData | Where-Object { (Get-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue).LinkType })
   if (!$isChosen) { return New-Result 'old' $name '异常' '有旧版桥接插件的数据目录，新版会拒绝收发' }
-  if (!$Node -or !(Test-Upstream $Upstream[0])) { return New-Result 'old-kept' $name '注意' '旧版桥接插件的数据目录还在，你用环境变量或链接指定了位置，没有改动' '新版能不能用它，安装时会再看一次。' }
+  # The bridge refuses a variable of its old names too, also when no old folder is there.
+  $what = if ($found) { '旧版桥接插件的数据目录还在，你用环境变量或链接指定了位置' } else { "你用环境变量 $($set -join '、') 指定了桥接插件的数据位置" }
+  if (!$Node -or !(Test-Upstream $Upstream[0])) { return New-Result 'old-kept' $name '注意' "$what，没有改动" '新版能不能用它，安装时会再看一次。' }
   $ask = 'import{pathToFileURL as u}from''node:url'';(await import(u(process.argv[1]))).defaultStateDir()'
-  if ((Invoke-Program $Node @('--input-type=module', '-e', $ask, (Join-Path $BridgePlugin 'lib\state-directory.mjs')) 12).Code -eq 0) { return New-Result 'old' $name '正常' '旧版的数据目录还在用，是你自己指定的' }
-  return New-Result 'old-user' $name '异常' '旧版桥接插件的数据目录还在，照你用环境变量或链接指定的位置，新版会拒绝收发，没有改动' '告诉 Claude：“照 multi-agent-bridge 的升级说明，处理旧的数据目录”，再安装一次。'
+  if ((Invoke-Program $Node @('--input-type=module', '-e', $ask, (Join-Path $BridgePlugin 'lib\state-directory.mjs')) 12).Code -eq 0) { return New-Result 'old' $name '正常' $(if ($found) { '旧版的数据目录还在用，是你自己指定的' } else { '没有。数据放在哪里是你自己指定的' }) }
+  return New-Result 'old-user' $name '异常' "$what，新版这样会拒绝收发，没有改动" '告诉 Claude：“照 multi-agent-bridge 的升级说明，处理旧的数据目录”，再安装一次。'
 }
 
 function Test-Rules {
@@ -580,7 +684,7 @@ function Test-Rules {
   if ($absent) { return New-Result 'rules' $name '异常' "$($absent -join ' 和 ') 这边没有协作规则" }
   if ($files | Where-Object { (Update-RulePlace $_.Block) -cne $_.Block }) { return New-Result 'rules' $name '异常' '里面写的工具位置不是这个文件夹，文件夹可能被移动或改名过' }
   if ($files[0].Block -cne $files[1].Block) { return New-Result 'rules-kept' $name '注意' '两边内容不一样，不会自动覆盖' '告诉 Claude 或 Codex 以哪一边为准，让它同步。' }
-  if ($files[0].Block -ine (Get-RuleBlock (Read-Text $RuleTemplate).Replace('{{TOOL}}', $PSScriptRoot))) { return New-Result 'rules' $name '正常' '都在，两边相同。和自带的写法不一样，是你改过，或者这个工具更新过，只核对了送审命令还在' }
+  if ($files[0].Block -ine (Get-RuleBlock (Read-Text $RuleTemplate).Replace('{{TOOL}}', $Here))) { return New-Result 'rules' $name '正常' '都在，两边相同。和自带的写法不一样，是你改过，或者这个工具更新过，只核对了送审命令还在' }
   return New-Result 'rules' $name '正常' '都在，内容相同'
 }
 
@@ -588,7 +692,7 @@ function Test-Channel {
   $node = Get-Program 'node'
   $version = if ($node) { (Invoke-Program $node @('--version') 20).Text } else { '' }
   if ($version -match '^v(\d+)\.' -and [int]$Matches[1] -ge 20) { New-Result 'node' 'Node 运行环境' '正常' $version }
-  else { New-Result 'node' 'Node 运行环境' '异常' $(if ($version) { "版本太旧：$version" } else { '找不到 node' }) '安装 Node.js 20 或更高的长期支持版（https://nodejs.org），再重启 Claude 和 Codex。' }
+  else { New-Result 'node' 'Node 运行环境' '异常' $(if ($version) { "版本太旧：$version" } else { '找不到 node' }) '安装 Node.js 20 或更高的长期支持版（https://nodejs.org），再重启 Claude 和 Codex。Codex 自带的那一份不算，Claude 用不到它。' }
 
   $absent = @($Upstream | Where-Object { !(Test-Upstream $_) } | ForEach-Object Repo)
   if ($absent) { New-Result 'pinned' '第三方插件的固定版本' '异常' "还没有下载，或者内容和核对过的不一样：$($absent -join '、')" } else { New-Result 'pinned' '第三方插件的固定版本' '正常' '都在 pinned 文件夹里' }
@@ -596,22 +700,27 @@ function Test-Channel {
   $codex = Get-CodexSettings $node
   if ($codex) { Test-CodexBridge $codex }
   elseif (!(Get-Program 'codex')) { New-Result 'codex-files' 'Codex 的设置' '异常' '找不到 Codex 命令行，读不了' '安装 Codex 桌面版，登录并打开一次，再重新检查。' }
-  else { New-Result 'codex-files' 'Codex 的设置' '异常' $(if ($node) { 'Codex 读不出来，可能是设置文件坏了' } else { '没有 Node，读不了' }) '先重新检查一次。还是这样，就让 Codex 或 Claude 检查 .codex\config.toml，再看看 codex 命令是不是太旧。修复工具不会动它们。' }
+  elseif (!$node) { New-Result 'codex-files' 'Codex 的设置' '异常' '没有 Node，读不了' '先装好 Node.js，再检查一次。' }
+  else { New-Result 'codex-files' 'Codex 的设置' '异常' 'Codex 读不出来，可能是设置文件坏了' '先重新检查一次。还是这样，就让 Codex 或 Claude 检查 .codex\config.toml，再看看 codex 命令是不是太旧。修复工具不会动它们。' }
 
   $damaged = @($ClaudeSettings, $Installed, $Known | Where-Object { Test-Damaged $_ } | ForEach-Object { Split-Path $_ -Leaf })
   if ($damaged) {
     New-Result 'claude-files' 'Claude 的设置文件' '异常' "$($damaged -join '、') 的内容坏了，读不出来" '告诉 Claude：“修好 .claude 文件夹里坏掉的设置文件”，再重新检查。修复工具不会动它。'
   } else {
-    Test-ClaudePlugin 'claude-bridge'
-    $plugin = Test-ClaudePlugin 'claude-official' $node
+    $list = Get-ClaudeList
+    Confirm-Loaded (Test-ClaudePlugin 'claude-bridge') $list
+    $plugin = Confirm-Loaded (Test-ClaudePlugin 'claude-official' $node) $list $node
     $plugin
 
-    # The official plugin starts Codex by this name.
-    $command = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($command) { New-Result 'codex-command' 'codex 命令' '正常' $command.Source }
+    # The official plugin starts Codex by this name. What an old npm package left behind has it too, and
+    # one from before app-server answers with its general help, without an error.
+    $command = (Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    $runs = $command -and $(try { $seen = Invoke-Program $command @('app-server', '--help') 20; $seen.Code -eq 0 -and $seen.Text -match 'app-server' } catch { $false })
+    if ($runs) { New-Result 'codex-command' 'codex 命令' '正常' $command }
+    elseif ($command) { New-Result 'codex-command-user' 'codex 命令' '注意' "$command 运行不了，或者版本太旧，没有改动" ($OneWayOnly + '用 npm 装过 Codex 的，先运行 npm uninstall -g @openai/codex，再安装一次。') }
     else { New-Result 'codex-command' 'codex 命令' '异常' '找不到，Claude 里 /codex: 开头的命令用不了' }
 
-    $opener = Test-ClaudePlugin 'opener'
+    $opener = Confirm-Loaded (Test-ClaudePlugin 'opener') $list
     $opener
     if ($node -and $opener.State -eq '正常') { Test-ClaudeSection $node }
     Test-Desk
@@ -623,7 +732,7 @@ function Test-Channel {
     $options = Get-Value $settings 'pluginConfigs'
     $isRefused = Get-Keys $options | Where-Object { $_ -like 'multi-agent-bridge@*' -and (Get-Value $options $_, 'options', 'receivePeerMessages') -eq $false }
     if ($isRefused -or (Get-Value $settings 'crossSessionInbound') -in 'hold', 'refuse') {
-      New-Result 'inbound' 'Claude 接收开关' '注意' '被关掉了，打开着的 Claude 对话收不到 Codex 的消息' '不是有意关闭的话，让 Claude 帮你打开。'
+      New-Result 'inbound' 'Claude 接收开关' '注意' '被关掉了，打开着的 Claude 对话可能收不到 Codex 的消息' '不是有意关闭的话，让 Claude 帮你打开。'
     } else { New-Result 'inbound' 'Claude 接收开关' '正常' '开着' }
   }
 
@@ -651,11 +760,20 @@ function Get-Blocker($Results, [bool]$MayReplace) {
     if ($item.State -ne '异常' -or $item.Id -notmatch '^(node|claude-files|codex-files)$|-user$') { continue }
     if (!$MayReplace -or !$item.CanReplace) { "$($item.Name)：$($item.Detail)。$($item.Advice)" }
   }
-  if (!(Get-Program 'git')) { 'Git：https://git-scm.com' }
+  if (!(Get-Program 'git')) { 'Git：从 https://git-scm.com 安装。Codex 自带的那一份不算' }
   $claude = Get-Program 'claude'
-  if (!$claude) { 'Claude 桌面版：安装并登录，打开一次 Code 页，等它准备好' }
+  $seen = if ($claude) { try { Invoke-Program $claude @('plugin', 'marketplace', 'list') 60 } catch { } } # Not fully downloaded yet, for one.
+  if (!$seen) { 'Claude 桌面版：安装并登录，打开一次 Code 页，等它准备好' + $(if ($claude) { "。都做过了还这样，就是 $claude 坏了，要重新装好。它是另外装的命令行版时，也可以卸掉" }) }
   # What it says itself can quote a line of the settings, so that is not shown.
-  elseif ((Invoke-Program $claude @('plugin', 'marketplace', 'list') 60).Code -ne 0) { 'Claude 读不出自己的设置，可能是设置文件坏了。让 Claude 检查 .claude\settings.json' }
+  elseif ($seen.Code -ne 0) { 'Claude 读不出自己的设置，可能是设置文件坏了。让 Claude 检查 .claude 里的 settings.json，还有 plugins 文件夹里的 installed_plugins.json 和 known_marketplaces.json' }
+}
+
+# What was only just written can still be held by a virus scanner, which lets go after a moment.
+function Move-Written([string]$From, [string]$To) {
+  for ($try = 1; ; $try++) {
+    try { Move-Item -LiteralPath $From -Destination $To; return } catch { if ($try -ge 5) { throw } }
+    Start-Sleep -Seconds 1
+  }
 }
 
 # Downloads one third-party plugin at its pinned commit. The folder appears only when it is complete.
@@ -673,12 +791,14 @@ function Save-Upstream($Item) {
     # A clone of a tag names its commit here, in the format asked for above. Git itself refuses to
     # say so in a folder whose owner it doubts.
     if ((Read-Text (Join-Path $clone '.git\HEAD')).Trim() -cne $Item.Commit) { throw "$($Item.Repo) 的 $($Item.Tag) 不是核对过的提交，没有使用" }
-    Move-Item -LiteralPath (Join-Path $clone $Item.From) -Destination $plugin
+    Move-Written (Join-Path $clone $Item.From) $plugin
     Copy-Item -LiteralPath (Join-Path $clone 'LICENSE') -Destination $new
     if ($Item.Folder -eq $BridgeSource) { Write-BridgeCatalog $new }
     if (!(Test-Upstream $Item $new)) { throw "$($Item.Repo) 下载的内容和核对过的不一样，没有使用" }
-    if (Test-Path -LiteralPath $Item.Folder) { Move-Item -LiteralPath $Item.Folder -Destination "$($Item.Folder).bak-channel-$Stamp" }
-    Move-Item -LiteralPath $new -Destination $Item.Folder
+    $old = "$($Item.Folder).bak-channel-$Stamp"
+    if (Test-Path -LiteralPath $Item.Folder) { Move-Written $Item.Folder $old }
+    # Claude runs the bridge from here, so the old one comes back when the new one cannot take its place.
+    try { Move-Written $new $Item.Folder } catch { if (Test-Path -LiteralPath $old) { Move-Written $old $Item.Folder }; throw }
   } finally { foreach ($folder in $clone, $new) { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue } } }
 }
 
@@ -736,7 +856,7 @@ function Install-CodexCommand {
     $new = Join-Path $bin "codex-$Stamp.exe"
     $built = Invoke-Program $compiler @('-nologo', "-out:$new", $Shim) 60
     if ($built.Code -ne 0 -or !(Test-Path -LiteralPath $new)) { throw "补 codex 命令：$($built.Text)" }
-    Move-Item -LiteralPath $new -Destination $target
+    Move-Written $new $target
   }
   # Removing a variable that was never there still tells running programs to read the list again.
   if (Add-UserPath $bin) { [Environment]::SetEnvironmentVariable("codex-claude-channel-$([guid]::NewGuid())", $null, 'User') }
@@ -749,17 +869,18 @@ function Invoke-Plugin([string]$Program, [string]$What, [string[]]$Arguments, [s
   if ($result.Code -eq 0) { return }
   $reason = (@($result.Text -split "`n" | Where-Object { $_.Trim() }) | Select-Object -Last 2) -join ' '
   $reason = $reason -replace '(?i)([\w-]*(?:token|key|secret|password)[\w-]*["'']?\s*[=:]\s*)\S+', '$1…' -replace '://[^/\s@]+@', '://…@'
-  if ($reason -match 'os error (5|32)|拒绝访问|Access is denied') { $reason = '文件正在使用。请完全退出 Codex（文件菜单里的“退出 ChatGPT”），再来一次' }
+  if ($reason -match 'os error (5|32)|拒绝访问|Access is denied') { $reason = '文件正在使用，或者不让写。请完全退出 Codex（文件菜单里的“退出 ChatGPT”），再来一次。还是这样，就看看 .codex\config.toml 是不是只读' }
+  elseif ($Online) { $reason = "从 GitHub 下载没有成功，多半是网络断了一下，再来一次试试。它说的是：$reason" }
   throw "$What：$($reason.Substring(0, [Math]::Min(300, $reason.Length)))"
 }
 
 # A folder takes the place of any earlier source by itself, and the plugin keeps its options and data.
 function Install-FromFolder([string]$Program, [string]$Id) {
   $item = $ClaudePlugins[$Id]
-  Invoke-Plugin $Program "登记$($item.Name)" @('marketplace', 'add', $item.From)
-  Invoke-Plugin $Program "安装$($item.Name)" @('install', $item.Key, '--scope', 'user')
+  Invoke-Plugin $Program "$($item.Name)（登记来源）" @('marketplace', 'add', $item.From)
+  Invoke-Plugin $Program "$($item.Name)（安装）" @('install', $item.Key, '--scope', 'user')
   $record = @(Get-Value (Read-Json $Installed) 'plugins', $item.Key) | Where-Object { (Get-Value $_ 'scope') -eq 'user' } | Select-Object -First 1
-  if ((Get-Value $record 'version') -cne $item.Version) { Invoke-Plugin $Program "更新$($item.Name)" @('update', $item.Key, '--scope', 'user') }
+  if ((Get-Value $record 'version') -cne $item.Version) { Invoke-Plugin $Program "$($item.Name)（更新）" @('update', $item.Key, '--scope', 'user') }
 }
 
 # From GitHub at a tag, not from the folder: the adapter changes the cached copy, and Claude does
@@ -770,13 +891,13 @@ function Install-Official([string]$Program) {
   $pin = $Upstream | Where-Object { $_.Folder -eq $OfficialSource }
   # Claude goes by the tag alone. Without a network, or with a tag that was moved, nothing is taken away.
   $tag = Invoke-Online (Get-Program 'git') @('ls-remote', "https://github.com/$($pin.Repo).git", "refs/tags/$($pin.Tag)*") 60
-  if ($tag.Code -ne 0) { throw "安装$($item.Name)：连不上 GitHub。网络恢复后再来一次" }
-  if ($tag.Text -notmatch "(?m)^$($pin.Commit)\s+refs/tags/$([regex]::Escape($pin.Tag))(\^\{\})?\s*$") { throw "安装$($item.Name)：$($pin.Repo) 的 $($pin.Tag) 已经不是核对过的提交，没有使用" }
-  if (Get-Value (Read-Json $Installed) 'plugins', $Official) { Invoke-Plugin $Program "移走原来的$($item.Name)" @('uninstall', $Official, '--scope', 'user', '--keep-data') }
+  if ($tag.Code -ne 0) { throw "$($item.Name)：连不上 GitHub。网络恢复后再来一次" }
+  if ($tag.Text -notmatch "(?m)^$($pin.Commit)\s+refs/tags/$([regex]::Escape($pin.Tag))(\^\{\})?\s*$") { throw "$($item.Name)：$($pin.Repo) 的 $($pin.Tag) 已经不是核对过的提交，没有使用" }
+  if (Get-Value (Read-Json $Installed) 'plugins', $Official) { Invoke-Plugin $Program "$($item.Name)（卸下原来的）" @('uninstall', $Official, '--scope', 'user', '--keep-data') }
   $declared = Get-Value (Read-Json $ClaudeSettings) 'extraKnownMarketplaces', 'openai-codex', 'source'
-  if ($declared -and !(Test-OwnSource 'claude-official' $declared)) { Invoke-Plugin $Program "移走$($item.Name)原来的来源" @('marketplace', 'remove', 'openai-codex', '--scope', 'user') }
-  Invoke-Plugin $Program "登记$($item.Name)" @('marketplace', 'add', $item.From) -Online
-  Invoke-Plugin $Program "安装$($item.Name)" @('install', $Official, '--scope', 'user')
+  if ($declared -and !(Test-OwnSource 'claude-official' $declared)) { Invoke-Plugin $Program "$($item.Name)（移走原来的来源）" @('marketplace', 'remove', 'openai-codex', '--scope', 'user') }
+  Invoke-Plugin $Program "$($item.Name)（登记来源）" @('marketplace', 'add', $item.From) -Online
+  Invoke-Plugin $Program "$($item.Name)（安装）" @('install', $Official, '--scope', 'user')
 }
 
 # Asked right before a plugin is changed, with the result of a new look at it: the download can have
@@ -789,7 +910,7 @@ function Test-Due([string]$Id, $Now) {
 
 # A command that says it worked is no proof, and the rules must not promise what is not there.
 function Assert-Works($Now) {
-  if ($Now.State -ne '正常') { throw "$($Now.Name)：装过了，但$($Now.Detail -replace '，没有改动')" }
+  if ($Now.State -ne '正常') { throw "$($Now.Name)：装过了，检查却说：$($Now.Detail -replace '，没有改动')" }
 }
 
 # One step at a time, the rules last. The first step that fails ends the repair, so the rules never
@@ -812,6 +933,7 @@ function Repair-Channel([string[]]$Bad) {
       # Kept, never merged: the current records win when both exist.
       $target = if (Test-Path -LiteralPath $BridgeData) { Join-Path $ShareRoot "old-$(Split-Path $folder -Leaf)-$Stamp" } else { $BridgeData }
       try { Move-Item -LiteralPath $folder -Destination $target } catch { throw $inUse }
+      & $step "  $folder 移到了 $target"
     }
   }
 
@@ -821,32 +943,32 @@ function Repair-Channel([string[]]$Bad) {
     if (!$now) { throw '安装 Codex 桥接插件：Codex 读不出自己的设置' }
     if (Test-Due 'codex-bridge' (Test-CodexBridge $now)) {
       & $step '安装 Codex 的桥接插件…'
-      if (Get-Value $now 'marketplaces', 'keeveeg') { Invoke-Plugin $codex '移走 Codex 桥接插件原来的来源' @('marketplace', 'remove', 'keeveeg') }
-      Invoke-Plugin $codex '登记 Codex 桥接插件' @('marketplace', 'add', $BridgeSource)
-      if ((Test-CodexBridge (Get-CodexSettings $node)).State -ne '正常') { Invoke-Plugin $codex '安装 Codex 桥接插件' @('add', $Bridge) }
+      if (Get-Value $now 'marketplaces', 'keeveeg') { Invoke-Plugin $codex 'Codex 里的桥接插件（移走原来的来源）' @('marketplace', 'remove', 'keeveeg') }
+      Invoke-Plugin $codex 'Codex 里的桥接插件（登记来源）' @('marketplace', 'add', $BridgeSource)
+      if ((Test-CodexBridge (Get-CodexSettings $node)).State -ne '正常') { Invoke-Plugin $codex 'Codex 里的桥接插件（安装）' @('add', $Bridge) }
       Assert-Works (Test-CodexBridge (Get-CodexSettings $node))
     }
   }
 
   if ($ClaudePlugins.Keys | Where-Object { $_ -in $Bad }) { $ClaudeSettings, $Installed, $Known | ForEach-Object { Backup-Beside $_ } }
-  if ('claude-bridge' -in $Bad -and (Test-Due 'claude-bridge' (Test-ClaudePlugin 'claude-bridge' $node))) {
+  if ('claude-bridge' -in $Bad -and (Test-Due 'claude-bridge' (Test-Loaded 'claude-bridge' $node))) {
     & $step '安装 Claude 的桥接插件…'
     Install-FromFolder $claude 'claude-bridge'
-    Assert-Works (Test-ClaudePlugin 'claude-bridge' $node)
+    Assert-Works (Test-Loaded 'claude-bridge' $node)
   }
-  if ('opener' -in $Bad -and (Test-Due 'opener' (Test-ClaudePlugin 'opener' $node))) {
+  if ('opener' -in $Bad -and (Test-Due 'opener' (Test-Loaded 'opener' $node))) {
     & $step '安装自动开对话的扩展…'
     if (!(Test-SameTree $OpenerSource $LocalPlugins)) {
       if (Test-Path -LiteralPath $LocalPlugins) { Move-Item -LiteralPath $LocalPlugins -Destination "$LocalPlugins.bak-channel-$Stamp" }
       Copy-Item -LiteralPath $OpenerSource -Destination $LocalPlugins -Recurse
     }
     Install-FromFolder $claude 'opener'
-    Assert-Works (Test-ClaudePlugin 'opener' $node)
+    Assert-Works (Test-Loaded 'opener' $node)
   }
-  if ('claude-official' -in $Bad -and (Test-Due 'claude-official' (Test-ClaudePlugin 'claude-official' $node))) {
+  if ('claude-official' -in $Bad -and (Test-Due 'claude-official' (Test-Loaded 'claude-official' $node))) {
     & $step '安装 Claude 的 Codex 官方插件 1.0.6…'
     Install-Official $claude
-    Assert-Works (Test-ClaudePlugin 'claude-official' $node)
+    Assert-Works (Test-Loaded 'claude-official' $node)
   }
   # After a download too: until then the state of a plugin that was already there could not be told.
   if ($Bad | Where-Object { $_ -in 'pinned', 'claude-official', 'adapter' }) {
@@ -876,7 +998,7 @@ function Repair-Channel([string[]]$Bad) {
     if ($now.Id -eq 'rules-user') { throw $now.Detail }
     # The other side's rules, or the last good copy, keep what the user changed in them.
     $text = $CodexRules, $ClaudeRules, (Join-Path $RuleCopy 'AGENTS.md'), (Join-Path $RuleCopy 'CLAUDE.md') | ForEach-Object { Get-RuleBlock (Read-Text $_) } | Where-Object { $_ -and (Test-SendCommand $_) } | Select-Object -First 1
-    if (!$text) { $text = Get-RuleBlock (Read-Text $RuleTemplate).Replace('{{TOOL}}', $PSScriptRoot) }
+    if (!$text) { $text = Get-RuleBlock (Read-Text $RuleTemplate).Replace('{{TOOL}}', $Here) }
     foreach ($path in $ClaudeRules, $CodexRules) {
       $own = Get-RuleBlock (Read-Text $path)
       $new = Update-RulePlace $(if ($own) { $own } else { $text })
@@ -892,7 +1014,7 @@ trap {
   exit 1
 }
 $needed = (Join-Path $OpenerSource '.claude-plugin\marketplace.json'), (Join-Path $OpenerSource 'codex-review\hooks\open-review.js'),
-  $Adapter, $Sidebar, (Join-Path $PSScriptRoot 'section\companion-section.mjs'), $Shim, $RuleTemplate
+  $Adapter, $Sidebar, (Join-Path $Here 'section\companion-section.mjs'), $Shim, $RuleTemplate
 if ($needed | Where-Object { !(Test-Path -LiteralPath $_ -PathType Leaf) }) {
   Write-Host '工具文件夹不完整，没有做任何改动。请重新下载整个项目，不要单独移动这个脚本。' -ForegroundColor Red
   exit 2
@@ -901,9 +1023,16 @@ if ($Replace -and !$Repair) {
   Write-Host '-Replace 要和 -Repair 一起用，没有做任何改动。' -ForegroundColor Red
   exit 2
 }
-foreach ($item in @($env:CLAUDE_CONFIG_DIR, $ClaudeHome), @($env:CODEX_HOME, $CodexHome)) {
-  if ($item[0] -and !(Test-SamePath $item[0] $item[1])) {
-    Write-Host "环境变量把设置文件夹改到了 $($item[0])。这套通道只支持默认位置 $($item[1])，没有做任何改动。" -ForegroundColor Red
+if ($Here.StartsWith('\\')) {
+  Write-Host '这个文件夹在网络位置上，Claude 不能从那里装插件，没有做任何改动。请把整个文件夹放到本机硬盘上，再来一次。' -ForegroundColor Red
+  exit 2
+}
+# Claude takes these from the environment and from its settings alike.
+$own = Get-Value (Read-Json $ClaudeSettings) 'env'
+foreach ($item in @('CLAUDE_CONFIG_DIR', $ClaudeHome), @('CLAUDE_CODE_PLUGIN_CACHE_DIR', "$ClaudeHome\plugins"), @('CODEX_HOME', $CodexHome)) {
+  foreach ($place in [Environment]::GetEnvironmentVariable($item[0]), [string](Get-Value $own $item[0])) {
+    if (!$place -or (Test-SamePath $place $item[1])) { continue }
+    Write-Host "环境变量或者 Claude 的 settings.json 里，$($item[0]) 改到了 $place。这套通道只支持默认位置 $($item[1])，没有做任何改动。" -ForegroundColor Red
     exit 2
   }
 }
@@ -939,7 +1068,7 @@ if ($Repair -and $todo) {
   }
   Write-Host ''; Write-Host '开始安装或修复：'
   foreach ($item in $swap) { Write-Host "  会换成核对过的固定版：$($item.Name)（现在$($item.Detail -replace '，没有改动')）" }
-  try { Repair-Channel $todo } catch { $failure = $_.Exception.GetBaseException().Message.TrimEnd('。') }
+  try { Repair-Channel $todo } catch { $failure = $_.Exception.GetBaseException().Message.TrimEnd('。', '.') }
   finally { $lock.ReleaseMutex(); $lock.Dispose() }
   $results = @(Test-Channel)
   Write-Host ''; Write-Host '现在的结果：'

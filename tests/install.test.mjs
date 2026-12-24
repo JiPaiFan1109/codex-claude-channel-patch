@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 
@@ -20,7 +20,7 @@ function copy(from, to) {
   for (const name of readdirSync(from)) statSync(join(from, name)).isDirectory() ? copy(join(from, name), join(to, name)) : cpSync(join(from, name), join(to, name));
 }
 
-test("an empty profile ends up with the whole channel, and later runs respect what the user changed", { skip, timeout: 900_000 }, () => {
+test("an empty profile ends up with the whole channel, and later runs respect what the user changed", { skip, timeout: 1_200_000 }, () => {
   assert.ok(cli && existsSync(cli), "set REVIEW_TEST_CLI to the codex.exe of the Codex desktop app");
   mkdirSync("work/tmp", { recursive: true });
   const run = mkdtempSync(resolve("work/tmp", "install-")), home = join(run, "some one"), tool = join(run, "通道 tool");
@@ -40,6 +40,8 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   const path = Object.keys(env).find(name => name.toLowerCase() === "path");
   const own = join(home, ".local/bin");
   Object.assign(env, { USERPROFILE: home, HOME: home, CODEX_HOME: join(home, ".codex"), [path]: env[path].split(delimiter).filter(folder => folder && !existsSync(join(folder, "codex.exe")) && !existsSync(join(folder, "codex.cmd"))).join(delimiter) });
+  // As if Codex ran it: that puts the programs it brings along on the PATH, and Claude has none of them.
+  const usual = env[path]; env[path] = bundled + delimiter + usual;
   const runFrom = (place, ...args) => spawnSync(join(windows, "System32/WindowsPowerShell/v1.0/powershell.exe"),
     ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(place, "check-channel.ps1"), ...args], { cwd: run, env, encoding: "utf8", windowsHide: true, timeout: 300_000 });
   const channel = (...args) => runFrom(tool, ...args);
@@ -57,7 +59,9 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   for (const name of [".codex/AGENTS.md", ".codex/config.toml", ".claude/codex-claude-channel", ".local"]) assert.ok(!existsSync(join(home, name)), name);
   writeFileSync(settingsFile, JSON.stringify({ theme: "dark" }));
 
-  const first = channel("-Repair");
+  // Opened through a link. What is written down is where the folder really is.
+  const link = join(run, "link"); symlinkSync(tool, link, "junction");
+  const first = runFrom(link, "-Repair"); rmdirSync(link);
   assert.equal(first.status, 0, first.stdout + first.stderr);
   const result = first.stdout.slice(first.stdout.indexOf("现在的结果"));
   assert.equal(result.match(/\[正常\]/g)?.length, 12, result);
@@ -78,7 +82,7 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
 
   // The user opens the folder in Claude and accepts it.
   writeFileSync(join(home, ".claude.json"), JSON.stringify({ ...JSON.parse(read(join(home, ".claude.json")) || "{}"), projects: { [desk.replaceAll("\\", "/")]: { hasTrustDialogAccepted: true } } }));
-  env[path] += delimiter + own;
+  env[path] = usual + delimiter + own;
   const kept = [".claude/settings.json", ".claude/CLAUDE.md", ".codex/config.toml", ".codex/AGENTS.md", ".claude/plugins/installed_plugins.json"].map(name => join(home, name)), after = kept.map(read);
   const second = channel("-Repair");
   assert.equal(second.status, 0, second.stdout + second.stderr);
@@ -150,5 +154,20 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   assert.ok(read(join(home, ".codex/config.toml")).includes(join(moved, "pinned")) && !read(join(home, ".codex/config.toml")).includes(tool));
   for (const name of [".claude/CLAUDE.md", ".codex/AGENTS.md"]) assert.ok(read(join(home, name)).includes(join(moved, "check-channel.ps1")) && !read(join(home, name)).includes(tool), name);
   assert.deepEqual(options(), { receivePeerMessages: false }); assert.deepEqual(notes.map(read), ["mine", "mine"]);
+
+  // The commands in RESTORE.md take it all out again, and nothing else.
+  const theirs = join(home, ".codex/config.toml"); appendFileSync(theirs, '\n[plugins."mine@elsewhere"]\nenabled = false\n');
+  const steps = read("RESTORE.md").split(/^## 卸载$/m)[1].split(/^## /m)[0], blocks = [...steps.matchAll(/^```powershell\r?\n([^]*?)^```/gm)].map(match => match[1]), official = /& \$claude plugin uninstall codex@openai-codex [^`]+/.exec(steps)[0];
+  assert.equal(blocks.length, 3); assert.ok(blocks[0].includes("'本项目的文件夹'"));
+  const removal = join(run, "remove.ps1"), sign = "--- installed in Codex";
+  writeFileSync(removal, "\uFEFF[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + [blocks[0].replace("本项目的文件夹", moved), blocks[1], official, `'${sign}'`, "& $codex plugin list --json", blocks[2]].join("\n"));
+  const removed = spawnSync(join(windows, "System32/WindowsPowerShell/v1.0/powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", removal], { cwd: run, env, encoding: "utf8", windowsHide: true, timeout: 180_000 }), said = removed.stdout + removed.stderr;
+  assert.ok(removed.stdout.includes(join(moved, "pinned")), said); assert.match(removed.stdout, /^stock\r?$/m);
+  assert.deepEqual(JSON.parse(/\{[^]*?^\}/m.exec(removed.stdout.split(sign)[1])[0]).installed, [], said);
+  for (const name of ["scripts/lib/codex.mjs", "scripts/app-server-broker.mjs", "scripts/lib/broker-lifecycle.mjs", "scripts/codex-companion.mjs"]) assert.equal(read(join(cache, name)).replaceAll("\r\n", "\n"), read(join(moved, "pinned/codex-plugin-cc-1.0.6/plugins/codex", name)).replaceAll("\r\n", "\n"), name);
+  assert.deepEqual(JSON.parse(read(join(home, ".claude/plugins/installed_plugins.json"))).plugins, {}, said); assert.deepEqual(Object.keys(JSON.parse(read(known))), [], said);
+  assert.doesNotMatch(read(settingsFile), /keeveeg|openai-codex|codex-claude-channel/); assert.equal(JSON.parse(read(settingsFile)).theme, "dark");
+  assert.doesNotMatch(read(theirs), /keeveeg/); assert.match(read(theirs), /mine@elsewhere/);
+  assert.deepEqual(notes.map(read), ["mine", "mine"]);
   assert.deepEqual(real.map(read), before, "the real settings changed");
 });

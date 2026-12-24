@@ -4,7 +4,7 @@
 param(
   # 真正的 codex.exe。不写就用 Codex 桌面版自带的最新一份。
   [string]$CodexCli,
-  # 再在空白的用户文件夹里完整安装、修复和替换一遍。约五分钟，需要联网。
+  # 再在空白的用户文件夹里完整安装、修复和替换一遍。约七分钟，需要联网。
   [switch]$Install
 )
 $ErrorActionPreference = 'Stop'

@@ -256,6 +256,13 @@ test("all four files are checked, installed and restored together", () => {
     }
   }
   install(root, source, "restore");
+  // An installation that ended before its first download leaves nothing to compare with, and nothing to put back.
+  const nowhere = join(root, "none/scripts/lib/codex.mjs");
+  assert.equal(install(root, nowhere, "restore"), "stock");
+  for (const name of ["codex-companion.mjs", "app-server-broker.mjs", "lib/codex.mjs", "lib/broker-lifecycle.mjs"].map(name => join(root, "scripts", name))) {
+    const text = readFileSync(name, "utf8"); writeFileSync(name, `${text}\n`);
+    assert.throws(() => install(root, nowhere, "restore"), /ENOENT/, name); writeFileSync(name, text);
+  }
   const other = join(root, "scripts/lib/git.mjs"), otherOriginal = readFileSync(other, "utf8");
   writeFileSync(other, otherOriginal.replaceAll("\r\n", "\n").replaceAll("\n", "\r\n"));
   assert.equal(install(root, source, "apply"), "enabled", "line endings do not matter");

@@ -28,9 +28,10 @@ export async function countReviews(pages) {
 // Codex reads config.toml itself: TOML has several spellings for one and the same table.
 export function pickSettings(config) {
   const plugins={},marketplaces={};
-  for(const [name,plugin] of Object.entries(config.plugins??{})) plugins[name]=plugin?.enabled!==false;
+  // One whose server is switched off is as good as switched off itself.
+  for(const [name,plugin] of Object.entries(config.plugins??{})) plugins[name]=plugin?.enabled!==false && !Object.values(plugin?.mcp_servers??{}).some(server=>server?.enabled===false);
   for(const [name,market] of Object.entries(config.marketplaces??{})) marketplaces[name]={type:market?.source_type??"",source:market?.source??""};
-  return {plugins,marketplaces};
+  return {plugins,marketplaces,isOff:config.features?.plugins===false};
 }
 
 async function run(cli, mode) {

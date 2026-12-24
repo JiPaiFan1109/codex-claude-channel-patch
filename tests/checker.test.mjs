@@ -12,10 +12,10 @@ const powershell = join(windows, "System32/WindowsPowerShell/v1.0/powershell.exe
 mkdirSync("work/tmp", { recursive: true });
 const temporary = () => mkdtempSync(resolve("work/tmp", "checker-"));
 // Every folder and plugin the script knows, for the profile named in USERPROFILE at that moment.
-const constants = script.slice(script.indexOf("$Pinned = "), script.indexOf("#region Files"));
+const constants = "$Here=$PSScriptRoot\n" + script.slice(script.indexOf("$Pinned = "), script.indexOf("#region Files"));
 const files = ["Read-Text", "ConvertFrom-JsonText", "Read-Json", "Get-Value", "Get-Keys", "Test-SamePath", "Get-TreeHash", "Test-SameTree", "Get-TreeDigest", "Backup-Beside"];
 const rules = ["Get-RuleBlock", "Test-SendCommand", "Set-RuleBlock", "Update-RulePlace", "Get-ReadFault", "Restore-Rule", "Test-Rules"];
-const checks = ["New-Result", "Test-OwnSource", "Get-Shared", "Get-CodexShared", "Get-ReplaceAdvice", "Get-PatchState", "Test-Loads", "Test-ClaudePlugin", "Test-CodexFiles", "Test-CodexBridge", "Test-OldData", "Assert-Works"];
+const checks = ["New-Result", "Test-OwnSource", "Get-Shared", "Get-CodexShared", "Get-ProjectNote", "Get-ReplaceAdvice", "Get-PatchState", "Test-Source", "Test-Loads", "Test-Stranger", "Test-ClaudePlugin", "Get-ClaudeList", "Confirm-Loaded", "Test-Loaded", "Test-CodexFiles", "Test-CodexBridge", "Test-OldData", "Assert-Works"];
 function put(root, entries) {
   for (const [name, content] of Object.entries(entries)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
@@ -36,7 +36,7 @@ function run(folder, names, body, env = {}, seconds = 40) {
   const result = spawnSync(powershell, ["-NonInteractive", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], {
     cwd: folder, encoding: "utf8", windowsHide: true, timeout: seconds * 1000,
     env: {
-      SystemRoot: windows, PATH: `${windows}\\System32`, USERPROFILE: folder, TEMP: folder, TMP: folder, LOCALAPPDATA: folder, APPDATA: folder,
+      SystemRoot: windows, PATH: `${windows}\\System32`, PATHEXT: ".COM;.EXE;.BAT;.CMD", USERPROFILE: folder, TEMP: folder, TMP: folder, LOCALAPPDATA: folder, APPDATA: folder,
       PSModulePath: join(windows, "System32/WindowsPowerShell/v1.0/Modules"), ...env
     }
   });
@@ -74,13 +74,14 @@ foreach($file in '${resolve("check-channel.ps1")}','${resolve("tests/verify.ps1"
 test("it reports the underlying cause and patches only a plugin in use with known contents", () => {
   const folder = temporary();
   put(folder, { "sessions/session.json": "{}" });
-  const out = run(folder, ["New-Result", "Get-Value", "Get-PatchState", "Test-ClaudeSection", "Test-Adapter", "Test-CodexSection", "Test-Due", "Test-OldData", "Assert-Works", "Repair-Channel"], String.raw`
+  const out = run(folder, ["New-Result", "Get-Value", "Get-PatchState", "Test-ClaudeSection", "Test-Adapter", "Test-CodexSection", "Test-Due", "Test-OldData", "Assert-Works", "Confirm-Loaded", "Test-Loaded", "Repair-Channel"], String.raw`
 $ClaudeHome=$CodexHome=$PSScriptRoot;$ClaudePlugins=@{}
 $LocalPlugins=$PSScriptRoot;$Desk=Join-Path $PSScriptRoot 'desk'
 $Adapter='adapter';$Sidebar='sidebar';$OldData=@()
 function Get-Program($name){return 'simulated'}
 function Read-Json {return @{entrypoint='claude-desktop';pid=1}}
 function Save-AllUpstream {}
+function Get-ClaudeList {}
 function Get-Process {return @{ProcessName=$running}}
 function Invoke-Program($path,$arguments,$timeout){
   if($path -ne 'simulated'){throw 'unexpected real program'}
@@ -155,7 +156,7 @@ test("a plugin the user already has is neither replaced nor repaired", () => {
   // A drive that is not there any more must not end the check.
   const gone = "QXWVUJ".split("").find(letter => !existsSync(`${letter}:/`));
   const cases = [
-    // id, what is there, expected id, state, whether -Replace may change it. A source is registered in
+    // id, what is there, expected id, state, whether -Replace may change it, and what it says. A source is registered in
     // two places: known is what Claude has fetched, declared what its settings name. Usually the same.
     ["claude-official", {}, "claude-official", bad, false],
     ["claude-official", { source: pin, version: "1.0.6" }, "claude-official", ok, false],
@@ -169,9 +170,10 @@ test("a plugin the user already has is neither replaced nor repaired", () => {
     ["claude-official", { source: pin, version: "1.0.6", lost: "partly", patch: "" }, "claude-official-user", note, true],
     ["claude-official", { source: pin, version: "1.0.6", lost: "partly", patch: "", before: true }, "claude-official", bad, false],
     ["claude-official", { source: pin, version: "1.0.6", patch: "different" }, "claude-official-kept", note, true],
-    ["claude-official", { source: pin, version: "1.0.6", lost: true, scopes: ["user", "project"] }, "claude-official-user", note, false],
+    ["claude-official", { source: pin, version: "1.0.6", lost: true, scopes: ["user", "project"] }, "claude-official-user", note, false, /同一个来源还有 codex@openai-codex（装在项目里的那份），所以这里不会替你换。不再用的话，先卸掉，再来一次。codex@openai-codex 装在某个项目里/],
     ["claude-official", { source: pin, version: "1.0.6", patch: "incomplete", beside: "other@openai-codex" }, "claude-official-user", note, false],
     ["claude-official", { source: pin, version: "1.0.6", patch: "different", beside: "other@openai-codex" }, "claude-official-kept", note, false],
+    ["claude-official", { source: pin, version: "1.0.6", patch: "incomplete", beside: "other@openai-codex", besideIn: "D:\\y" }, "claude-official-user", note, false, /还有 other@openai-codex，所以这里不会替你换。不再用的话，先卸掉，再来一次。other@openai-codex 装在项目 D:\\y 里，现在找不到/],
     ["claude-official", { source: github(), version: "1.0.6" }, "claude-official", ok, false],
     ["claude-official", { source: github(), version: "1.0.6", patch: "incomplete" }, "claude-official-user", note, true],
     ["claude-official", { source: github("v1.0.5"), version: "1.0.5" }, "claude-official-kept", note, true],
@@ -183,11 +185,14 @@ test("a plugin the user already has is neither replaced nor repaired", () => {
     ["claude-official", { source: github(), version: "1.0.7", beside: "other@openai-codex" }, "claude-official-kept", note, false],
     ["claude-official", { source: { source: "directory", path: folder }, version: "1.0.6" }, "claude-official-kept", note, true],
     ["claude-official", { source: github() }, "claude-official-user", note, true],
-    ["claude-official", { twin: "codex@elsewhere" }, "claude-official-kept", note, false],
+    // Another one of that name brings the commands along or it does not.
+    ["claude-official", { twin: "codex@elsewhere" }, "claude-official-kept", note, false, /只是名字相同，不是 OpenAI 的官方插件。审核不受影响.*先卸掉它/],
+    ["claude-official", { twin: "codex@elsewhere", also: { "twin/scripts/codex-companion.mjs": "" } }, "claude-official-kept", note, false, /一般也能用/],
     ["claude-official", { ghost: "codex@elsewhere" }, "claude-official-user", note, false],
     ["claude-official", { ghost: "codex@elsewhere", seen: true }, "claude-official-user", note, false],
     ["claude-official", { twin: "bridge-claude-codex@claude-codex-local" }, "claude-official", bad, false],
-    ["claude-official", { near: "codex@elsewhere" }, "claude-official-user", note, false],
+    ["claude-official", { near: "codex@elsewhere" }, "claude-official-user", note, false, /codex@elsewhere 装在项目 D:\\x 里，现在找不到这个文件夹。.*建一个同名的空文件夹/],
+    ["claude-official", { near: "codex@elsewhere", project: folder }, "claude-official-user", note, false, /codex@elsewhere 装在项目 \S+ 里，那一份要在那里卸。$/],
     ["claude-official", { beside: "other@openai-codex" }, "claude-official-user", note, false],
     // Registered in one of the two places only, or differently in each.
     ["claude-official", { source: github(), known: null, version: "1.0.6", beside: "other@openai-codex" }, "claude-official-user", note, false],
@@ -198,6 +203,18 @@ test("a plugin the user already has is neither replaced nor repaired", () => {
     ["claude-official", { source: pin, known: null, version: "1.0.6", patch: "different" }, "claude-official-user", note, true],
     ["claude-official", { source: pin, declared: null, version: "1.0.6" }, "claude-official", ok, false],
     ["claude-official", { source: pin, declared: github(), version: "1.0.6", lost: true }, "claude-official-user", note, true],
+    // What Claude fetched from a source can be gone while the plugin itself is all there.
+    ["claude-official", { source: pin, version: "1.0.6", copy: "installed" }, "claude-official", ok, false],
+    ["claude-official", { source: pin, version: "1.0.6", copy: "gone" }, "claude-official", bad, false],
+    ["claude-official", { source: github("v1.0.5"), version: "1.0.5", copy: "gone" }, "claude-official-user", note, true],
+    // Its files seem to be all there, and Claude still cannot use it. Whose it is decides, as always.
+    ["claude-official", { source: pin, version: "1.0.6", unread: "no good" }, "claude-official", bad, false, /Claude 读不了它.*（no good）/],
+    ["claude-official", { source: pin, version: "1.0.6", unread: "no good", patch: "" }, "claude-official-user", note, true, /看不出里面有没有改过的内容/],
+    ["claude-official", { source: pin, declared: github(), version: "1.0.6", unread: "no good" }, "claude-official-user", note, true, /登记过别的来源或版本/],
+    ["claude-official", { source: pin, version: "1.0.6", unread: "no good", beside: "other@openai-codex" }, "claude-official-user", note, false, /Claude 读不了它.*没有改动/],
+    ["claude-bridge", { source: own, version: "2.1.1", unread: "no good" }, "claude-bridge", bad, false],
+    ["claude-bridge", { source: git, version: "2.1.1", content: "bridge", unread: "no good" }, "claude-bridge-user", bad, true],
+    ["opener", { source: { source: "directory" }, version: "1.0.0", content: "opener", unread: "no good" }, "opener", bad, false],
     ["claude-bridge", {}, "claude-bridge", bad, false],
     ["claude-bridge", { source: own, version: "2.1.1" }, "claude-bridge", ok, false],
     ["claude-bridge", { source: elsewhere("D"), version: "2.1.1" }, "claude-bridge", bad, false],
@@ -224,6 +241,8 @@ test("a plugin the user already has is neither replaced nor repaired", () => {
     ["claude-bridge", { source: own, version: "2.1.1", ghost: "multi-agent-bridge@multi-agent-local" }, "claude-bridge-user", bad, false],
     ["claude-bridge", { twin: "multi-agent-bridge@multi-agent-local", from: elsewhere(gone) }, "claude-bridge-user", bad, false],
     ["claude-bridge", { twin: "multi-agent-bridge@multi-agent-local", from: { source: "directory", path: folder } }, "claude-bridge-kept", note, false],
+    ["claude-bridge", { twin: "multi-agent-bridge@multi-agent-local", copy: "gone" }, "claude-bridge-user", bad, false],
+    ["claude-bridge", { twin: "multi-agent-bridge@multi-agent-local", copy: "twin/x" }, "claude-bridge-kept", note, false],
     ["claude-bridge", { ghost: "multi-agent-bridge@first", twin: "multi-agent-bridge@multi-agent-local" }, "claude-bridge-kept", note, false],
     // Under a name it had before. One that is switched off does no harm.
     ["claude-bridge", { twin: "bridge-claude-codex@claude-codex-local" }, "claude-bridge-user", bad, false],
@@ -233,7 +252,18 @@ test("a plugin the user already has is neither replaced nor repaired", () => {
     ["opener", {}, "opener", bad, false],
     ["opener", { source: { source: "directory" }, version: "1.0.0", content: "opener" }, "opener", ok, false],
     ["opener", { source: { source: "directory" }, version: "1.0.0", content: "older" }, "opener", bad, false],
-    ["opener", { twin: "codex-review@elsewhere" }, "opener-user", bad, false],
+    ["opener", { twin: "codex-review@elsewhere", also: { "twin/scripts/ask-claude.mjs": "x" } }, "opener-user", bad, false, /已经有同名的扩展 codex-review@elsewhere/],
+    // One that only shares the name does no harm, unless it brings hooks: Claude runs those of one of them.
+    ["opener", { twin: "codex-review@elsewhere" }, "opener", bad, false, /没有安装/],
+    ["opener", { source: { source: "directory" }, version: "1.0.0", content: "opener", twin: "codex-review@elsewhere" }, "opener", ok, false],
+    ["opener", { twin: "codex-review@elsewhere", also: { "twin/hooks/hooks.json": "{}" } }, "opener-user", bad, false],
+    ["opener", { twin: "codex-review@elsewhere", also: { "twin/.claude-plugin/plugin.json": { hooks: { Stop: [] } } } }, "opener-user", bad, false],
+    ["opener", { twin: "codex-review@elsewhere", record: { entryDeclarations: { hooks: { Stop: [] } } } }, "opener-user", bad, false, /已经有同名的扩展/],
+    ["opener", { twin: "codex-review@elsewhere", record: { installPath: join(folder, "gone") } }, "opener-user", bad, false, /没有装好/],
+    // With every hook switched off the extension is there and does nothing. Known before anything is installed.
+    ["opener", { settings: { disableAllHooks: true } }, "opener-user", bad, false, /disableAllHooks/],
+    ["opener", { settings: { disableAllHooks: true }, source: { source: "directory" }, version: "1.0.0", content: "opener" }, "opener-user", bad, false],
+    ["opener", { settings: { disableAllHooks: false }, source: { source: "directory" }, version: "1.0.0", content: "opener" }, "opener", ok, false],
     ["opener", { near: "codex-review@elsewhere" }, "opener-user", bad, false],
     ["opener", { ghost: "codex-review@elsewhere" }, "opener-user", bad, false],
     ["opener", { source: { source: "directory" }, version: "1.0.0", content: "opener", near: "codex-review@elsewhere" }, "opener-user", bad, false],
@@ -243,13 +273,14 @@ test("a plugin the user already has is neither replaced nor repaired", () => {
     const source = id === "opener" && now.source ? { ...now.source, path: channel } : now.source;
     const known = now.known === undefined ? source : now.known, declared = now.declared === undefined ? source : now.declared;
     const records = now.version ? (now.scopes ?? ["user"]).map(scope => ({ scope, version: now.version, installPath: path })) : [];
+    const copy = now.copy && { installLocation: join(home, now.copy) };
     const on = now.on === undefined ? now.version && { [name]: true } : now.on === null ? {} : { [name]: now.on };
     put(home, {
-      ".claude/settings.json": { enabledPlugins: { ...on, ...(now.ghost && { [now.ghost]: true }), ...(now.twin && { [now.twin]: true }) }, ...(declared && { extraKnownMarketplaces: { [market]: { source: declared } } }) },
-      ".claude/plugins/installed_plugins.json": { plugins: { ...(records.length && { [name]: records }), ...(now.beside && { [now.beside]: [{ scope: "user" }] }), ...(now.near && { [now.near]: [{ scope: "project", projectPath: "D:\\x" }] }), ...(now.twin && { [now.twin]: [{ scope: "user", version: "9.9.9", installPath: join(home, "twin") }] }) } },
-      ".claude/plugins/known_marketplaces.json": { ...(known && { [market]: { source: known } }), ...(now.seen && { [now.ghost.split("@")[1]]: { source: git } }), ...(now.twin && { [now.twin.split("@")[1]]: { source: now.from ?? git } }) },
-      "twin/x": "",
-      "patch.txt": now.patch ?? "enabled", ...(!now.before && { "downloaded.txt": "" }), ...(now.lost === "partly" && { "installed/x.txt": "x" }),
+      ".claude/settings.json": { ...now.settings, enabledPlugins: { ...on, ...(now.ghost && { [now.ghost]: true }), ...(now.twin && { [now.twin]: true }) }, ...(declared && { extraKnownMarketplaces: { [market]: { source: declared } } }) },
+      ".claude/plugins/installed_plugins.json": { plugins: { ...(records.length && { [name]: records }), ...(now.beside && { [now.beside]: [now.besideIn ? { scope: "project", projectPath: now.besideIn } : { scope: "user" }] }), ...(now.near && { [now.near]: [{ scope: "project", projectPath: now.project ?? "D:\\x" }] }), ...(now.twin && { [now.twin]: [{ scope: "user", version: "9.9.9", installPath: join(home, "twin"), ...now.record }] }) } },
+      ".claude/plugins/known_marketplaces.json": { ...(known && { [market]: { source: known, ...copy } }), ...(now.seen && { [now.ghost.split("@")[1]]: { source: git } }), ...(now.twin && { [now.twin.split("@")[1]]: { source: now.from ?? git, ...copy } }) },
+      "twin/x": "", ...now.also,
+      "patch.txt": now.patch ?? "enabled", "unread.txt": now.unread ?? "", ...(!now.before && { "downloaded.txt": "" }), ...(now.lost === "partly" && { "installed/x.txt": "x" }),
       ...(now.version && !now.lost && { [`installed/${needed[id]}`]: now.content ?? "x", "installed/.in_use/1": "", "installed/.orphaned_at": "1" }),
       ...(id === "opener" && now.content && { [`.claude/codex-claude-channel/codex-review/${needed.opener}`]: now.content }),
     });
@@ -261,12 +292,15 @@ function Test-Upstream { Test-Path (Join-Path $env:USERPROFILE 'downloaded.txt')
 '${cases.map(([id]) => id).join(",")}' -split ',' | ForEach-Object -Begin {$n=0} {
   $env:USERPROFILE=Join-Path $PSScriptRoot "$n";$n++
   . $constants
-  $r=Test-ClaudePlugin $_ 'node'
-  "$($r.Id) $($r.State) $($r.CanReplace)"
+  $r=Test-ClaudePlugin $_ 'node' (Read-Text (Join-Path $env:USERPROFILE 'unread.txt'))
+  "$($r.Id) $($r.State) $($r.CanReplace)|$($r.Detail)|$($r.Advice)"
 }
 `);
   const lines = out.split(/\r?\n/);
-  cases.forEach(([id, now, name, state, can], n) => assert.equal(lines[n], `${name} ${state} ${can ? "True" : "False"}`, `${id} ${JSON.stringify(now)}`));
+  cases.forEach(([id, now, name, state, can, said], n) => {
+    assert.equal(lines[n].split("|")[0], `${name} ${state} ${can ? "True" : "False"}`, `${id} ${JSON.stringify(now)}`);
+    if (said) assert.match(lines[n], said);
+  });
 });
 
 test("the same holds for the bridge in Codex", () => {
@@ -286,8 +320,10 @@ test("the same holds for the bridge in Codex", () => {
     [{ "multi-agent-bridge@elsewhere": true }, null, "", "codex-bridge-user 异常 False"], [{ ...on, "multi-agent-bridge@elsewhere": true }, own, "bridge", "codex-bridge-user 异常 False"],
     [{ "bridge-claude-codex@claude-codex-local": true }, null, "", "codex-bridge-user 异常 False"], [{ ...on, "codex-claude-desktop-bridge@personal": true }, own, "bridge", "codex-bridge-user 异常 False"],
     [{ "codex-claude-desktop-bridge@personal": false }, null, "", "codex-bridge 异常 False"],
+    // With plugins switched off as a whole, nothing below that matters.
+    [on, own, "bridge", "codex-bridge-user 异常 False", {}, true], [{}, null, "", "codex-bridge-user 异常 False", {}, true],
   ];
-  cases.forEach(([plugins, market, content, , more], n) => put(join(folder, `${n}`), { ...more, "settings.json": { plugins, marketplaces: market ? { keeveeg: market } : {} }, ...(content && { ".codex/plugins/cache/keeveeg/multi-agent-bridge/2.1.1/scripts/mcp.mjs": content }) }));
+  cases.forEach(([plugins, market, content, , more, isOff = false], n) => put(join(folder, `${n}`), { ...more, "settings.json": { isOff, plugins, marketplaces: market ? { keeveeg: market } : {} }, ...(content && { ".codex/plugins/cache/keeveeg/multi-agent-bridge/2.1.1/scripts/mcp.mjs": content }) }));
   const out = run(folder, [...files, ...checks], String.raw`
 $constants={${constants}}
 0..${cases.length - 1} | ForEach-Object { $env:USERPROFILE=Join-Path $PSScriptRoot "$_"; . $constants; $r=Test-CodexBridge (Read-Json "$PSScriptRoot\$_\settings.json"); "$($r.Id) $($r.State) $($r.CanReplace)" }
@@ -333,6 +369,7 @@ function Get-PatchState { $patch }
 function Get-CodexSettings { $files['codex'] }
 function Test-CodexFiles($key){ if($key -ceq $Bridge){ Test-Path "$CodexBridge\scripts\mcp.mjs" }else{ $key -like '*@elsewhere' } }
 function Assert-Works {}
+function Get-ClaudeList { if($fails){ , @($ClaudePlugins.Values | ForEach-Object { @{id=$_.Key;scope='user';enabled=$true;errors=@('no good')} }) } }
 function Get-Program($name){ $name }
 function Save-AllUpstream {}
 function Test-Upstream {$true}
@@ -343,7 +380,7 @@ function New-Item {}
 function Write-Host {}
 # Nothing changes in between, so the same question about one case gets the same answer.
 $ask=(Get-Item function:Test-ClaudePlugin).ScriptBlock
-function Test-ClaudePlugin($id,$node){ if($id -ne $asked){ $script:asked=$id; $script:answer=& $ask $id $node }; $answer }
+function Test-ClaudePlugin($id,$node,$unread){ $one="$id|$node|$unread"; if(!$answers[$one]){ $answers[$one]=& $ask $id $node $unread }; $answers[$one] }
 $same=@{}
 function Test-SameTree($left,$right){ if($null -eq $same["$left|$right"]){ $a=Get-TreeHash $left; $b=Get-TreeHash $right; $name=@($a.Keys)[0]; $same["$left|$right"]=[bool]($a.Count -and $b[$name] -eq $a[$name]) }; $same["$left|$right"] }
 function Invoke-Program($path,$arguments){
@@ -351,8 +388,9 @@ function Invoke-Program($path,$arguments){
   if($path -eq 'node'){ $script:log+='patch'; return @{Code=0;Text='enabled'} }
   $script:log+=($arguments | Where-Object { $_ -in 'add','remove','install','uninstall','update' -or $_ -match '^[\w-]+@|^(keeveeg|openai-codex|codex-claude-channel)$' }) -join ':'; @{Code=0;Text=''}
 }
+$n=-1
 $text=foreach($line in [IO.File]::ReadAllLines("$PSScriptRoot\cases.txt")){
-  $id,$known,$declared,$scopes,$content,$more=$line -split ' '; $asked=$last=$null
+  $id,$known,$declared,$scopes,$content,$more=$line -split ' '; $answers=@{}; $n++
   $key=if($id -eq 'codex-bridge'){$Bridge}else{$ClaudePlugins[$id].Key}; $short,$market=$key -split '@'
   $patch=$content -replace '^lost-' ; if($patch -notin 'stock','previous','enabled','incomplete','different'){$patch=''}
   $installed=if($cache[$content]){$cache[$content]}elseif($content -like '*lost*'){$cache.partly}else{$cache.whole}
@@ -375,28 +413,34 @@ $text=foreach($line in [IO.File]::ReadAllLines("$PSScriptRoot\cases.txt")){
       $ClaudeSettings=@{ enabledPlugins=$on; extraKnownMarketplaces=$(if($declared -eq 'none'){@{}}else{@{$market=@{source=$sources[$id][$declared]}}}) } }
     $r=Test-ClaudePlugin $id 'node'
   }
-  $runs=foreach($Replace in $false,$true){
-    $results=@($r); ${"$"}{0}
-    if("$todo" -cne $last){ $last="$todo"; $log=@(); if($todo){ Repair-Channel $todo }; $did=$log -join ',' }
-    $did
+  foreach($fails in $false,$true){
+    # Whatever looks fine comes a second time, with a Claude that cannot use it.
+    if($fails){ if($id -eq 'codex-bridge' -or $r.State -ne '正常'){ continue }; $r=Test-Loaded $id 'node' }
+    $last=$null
+    $runs=foreach($Replace in $false,$true){
+      $results=@($r); ${"$"}{0}
+      if("$todo" -cne $last){ $last="$todo"; $log=@(); if($todo){ Repair-Channel $todo }; $did=$log -join ',' }
+      $did
+    }
+    # The first download, or a patch that is due, asks for this step whatever the plugin is like.
+    $log=@(); if($id -eq 'claude-official'){ Repair-Channel @('pinned') }
+    "$n $fails|$($r.Id) $($r.State) $($r.CanReplace)|$($runs[0])|$($runs[1])|$($log -join ',')|$([bool]$r.Advice)"
   }
-  # The first download, or a patch that is due, asks for this step whatever the plugin is like.
-  $log=@(); if($id -eq 'claude-official'){ Repair-Channel @('pinned') }
-  "$($r.Id) $($r.State) $($r.CanReplace)|$($runs[0])|$($runs[1])|$($log -join ',')|$([bool]$r.Advice)"
 }
 $text -join [char]10
 `.replace("${0}", () => choose), {}, 110);
-  const lines = out.split(/\r?\n/);
-  assert.equal(lines.length, cases.length);
-  const counts = { touched: 0, replaced: 0, patched: 0 };
-  cases.forEach(([id, known, declared, scopes, content, more], n) => {
-    const [result, plain, replace, later, advice] = lines[n].split("|"), [name, state, can] = result.split(" "), at = `${cases[n].join(" ")} → ${lines[n]}`;
+  const counts = { asked: 0, unread: 0, touched: 0, replaced: 0, patched: 0 };
+  for (const line of out.split(/\r?\n/)) {
+    const [one, result, plain, replace, later, advice] = line.split("|"), [n, fails] = one.split(" "), [name, state, can] = result.split(" "), at = `${cases[n].join(" ")} → ${line}`;
+    const [id, known, declared, scopes, content, more] = cases[n], unread = fails === "True";
+    counts[unread ? "unread" : "asked"] += 1;
     const official = id === "claude-official", codex = id === "codex-bridge", mine = ["user", "both"].includes(scopes) && !(codex && more === "unset"), foreign = [known, declared].includes("other");
     const version = !content.startsWith("1.0.5"), changed = content.endsWith("different"), registered = [known, declared].some(place => !["none", "-"].includes(place));
     // Switched off, from somewhere else, under an old name, only in a project, or with company at its source: not even with a yes.
-    const locked = ["off", "twin", "ghost", "old"].includes(more) || (more === "near" && (id === "opener" || !mine)) || scopes === "project" || scopes === "both" || more === "beside";
+    // Only a bridge that Claude cannot read out of this project's own folder is registered from there again, which that company outlives.
+    const locked = ["off", "twin", "ghost", "old"].includes(more) || (more === "near" && (id === "opener" || !mine)) || scopes === "project" || ((scopes === "both" || more === "beside") && (!unread || id !== "claude-bridge" || foreign));
     // Claude runs the bridge out of the registered folder, which is a good one here, and Codex its own copy.
-    const files = official ? !/lost|incomplete/.test(content) : id === "claude-bridge" && known === "own" ? true : codex || known === "own" ? content === "whole" : content !== "lost";
+    const files = unread ? false : official ? !/lost|incomplete/.test(content) : id === "claude-bridge" && known === "own" ? true : codex || known === "own" ? content === "whole" : content !== "lost";
     const healthy = mine && files && more !== "unset" && version && !changed && known !== "none" && (foreign || ![known, declared].includes("moved"));
     // The user's own source or version, or files this project cannot vouch for.
     const theirs = foreign || (mine && (!version || changed && official || (!registered && (official || content !== "whole")) || (content.endsWith("unsure") && !healthy)));
@@ -416,7 +460,9 @@ $text -join [char]10
     if (name !== id) { assert.equal(advice, "True", at); assert.equal(plain, "", at); assert.equal(Boolean(replace), can === "True", at); }
     if (state === "正常") assert.ok(!plain && !replace && healthy, `fine: ${at}`);
     if (healthy && !locked && !theirs) assert.equal(state, "正常", at);
-  });
+    if (unread && !locked && !theirs) assert.equal(name, id, `its own, and left broken: ${at}`);
+  }
+  assert.equal(counts.asked, cases.length); assert.ok(counts.unread > 20, JSON.stringify(counts));
   assert.ok(counts.touched > 20 && counts.replaced > 20 && (counts.patched > 5) === about("claude-official"), JSON.stringify(counts));
 }
 test("no combination of what is already there lets a repair touch what it may not: the official plugin", () => tryAll(id => id === "claude-official"));
@@ -464,6 +510,7 @@ function Invoke-Program($path,$arguments,$seconds){
   @{Code=[int]($broken -and $line -like "* $broken*");Text='token=abc failed'}
 }
 function Test-Upstream {$true}
+function Get-ClaudeList {}
 function Start-Sleep {}
 foreach($n in 0..${cases.length - 1}){
   $env:USERPROFILE=Join-Path $PSScriptRoot "$n"; $log=Join-Path $PSScriptRoot "$n.log"
@@ -478,6 +525,7 @@ foreach($n in 0..${cases.length - 1}){
   for (const n of [0, 1, 12]) assert.equal(lines[n], "|True|True", `${n}`);
   for (const line of lines.slice(2, 5)) assert.match(line, /^[^|]+：token=… failed\|False\|False$/, "no rules without a channel, and no secret in the message");
   assert.match(lines[5], /连不上 GitHub[^|]*\|False\|False$/); assert.match(lines[6], /v1\.0\.6 已经不是核对过的提交，没有使用\|False\|False$/);
+  assert.match(lines[3], /（登记来源）：从 GitHub 下载没有成功，多半是网络/); assert.doesNotMatch(lines[2] + lines[4], /GitHub/);
   for (const n of [5, 6]) assert.ok(!/uninstall|remove|openai/.test(log(n).join()), "nothing is taken away before the tag was seen");
   const bridge = join(folder, "pinned\\multi-agent-bridge-2.1.1"), official = "claude install codex@openai-codex --scope user", codex = [`codex marketplace add ${bridge}`, "codex add multi-agent-bridge@keeveeg"];
   assert.deepEqual(log(0), [...codex, `claude marketplace add ${bridge}`, "claude install multi-agent-bridge@keeveeg --scope user", "claude update multi-agent-bridge@keeveeg --scope user",
@@ -493,7 +541,7 @@ foreach($n in 0..${cases.length - 1}){
     assert.ok(!/uninstall|remove|openai/.test(log(n).join()));
   }
   assert.equal(log(12).length, 8, "a plugin that turns out to be fine is left alone");
-  assert.match(lines[13], /桥接插件：装过了，但没有安装\|False\|False$/); assert.deepEqual(log(13), codex);
+  assert.match(lines[13], /桥接插件：装过了，检查却说：没有安装\|False\|False$/); assert.deepEqual(log(13), codex);
   assert.ok(readdirSync(join(folder, "1/.claude/plugins")).some(name => name.startsWith("installed_plugins.json.bak-channel-")));
 });
 
@@ -512,7 +560,7 @@ test("nothing is changed while something only the user can settle is open", () =
     const before = list(home).map(name => [name, readFileSync(name, "latin1")]);
     const result = spawnSync(powershell, ["-NonInteractive", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolve("check-channel.ps1"), "-Repair", ...(n % 2 ? ["-Replace"] : [])], {
       cwd: home, encoding: "utf8", windowsHide: true, timeout: 60_000,
-      env: { SystemRoot: windows, PATH: `${dirname(process.execPath)};${windows}\\System32`, USERPROFILE: home, TEMP: folder, TMP: folder, LOCALAPPDATA: home, APPDATA: home, PSModulePath: join(windows, "System32/WindowsPowerShell/v1.0/Modules") }
+      env: { SystemRoot: windows, PATH: `${dirname(process.execPath)};${windows}\\System32`, PATHEXT: ".COM;.EXE;.BAT;.CMD", USERPROFILE: home, TEMP: folder, TMP: folder, LOCALAPPDATA: home, APPDATA: home, PSModulePath: join(windows, "System32/WindowsPowerShell/v1.0/Modules") }
     });
     assert.equal(result.status, 2, result.stdout + result.stderr);
     const said = result.stdout.slice(result.stdout.indexOf("还不能安装，没有做任何改动"));
@@ -537,6 +585,11 @@ test("records of an older bridge are put away, but not from under anyone who kee
     // Nobody can tell before the first download, and right after it somebody can.
     "early-pinned": [{ [`${old}/receipt`]: "old" }, {}, old, [`${old}/receipt`], "old-kept 注意", "old 正常"],
     "early-apart": [{ [`${old}/receipt`]: "old", [`${older}/receipt`]: "older" }, {}, old, [`${old}/receipt`, `${older}/receipt`], "old-kept 注意", "old-user 异常"],
+    // The new name of the variable alone is fine. An old one is refused, also when there is nothing old to find.
+    variable: [{}, {}, "mine", [], "old 正常", "old 正常"],
+    "variable-old": [{}, {}, "mine", [], "old-user 异常", "old-user 异常", "CLAUDE_CODEX_BRIDGE_STATE_DIR"],
+    "variable-older": [{}, {}, "mine", [], "old-user 异常", "old-user 异常", "CODEX_CLAUDE_BRIDGE_STATE_DIR"],
+    "early-variable": [{}, {}, "mine", [], "old-kept 注意", "old-user 异常", "CLAUDE_CODEX_BRIDGE_STATE_DIR"],
     // Still running, under a name it had before.
     "in-use": [{ [`${old}/receipt`]: "old" }, {}, "", [`${old}/receipt`], "old 异常", "old 异常"],
   };
@@ -551,28 +604,177 @@ function Test-Upstream { $loaded }
 function Save-AllUpstream { $script:loaded=$true }
 function Test-ClaudePlugin { New-Result 'claude-official' 'x' '异常' 'y' }
 function Get-CimInstance { if($name -eq 'in-use'){ @{CommandLine='"node.exe" "C:\x\plugins\cache\claude-codex-local\bridge-claude-codex\1.4.0\scripts\mcp.mjs"'} } }
-$variables='${Object.entries(cases).map(([name, [, , variable]]) => `${name}=${variable}`).join(",")}' -split ','
+$variables='${Object.entries(cases).map(([name, [, , place, , , , variable = "MULTI_AGENT_BRIDGE_STATE_DIR"]]) => `${name}=${variable}=${place}`).join(",")}' -split ','
 foreach($line in $variables){
-  $name,$variable=$line -split '='; $env:USERPROFILE=Join-Path $PSScriptRoot $name; . $constants; $Stamp='test'
+  $name,$variable,$place=$line -split '='; $env:USERPROFILE=Join-Path $PSScriptRoot $name; . $constants; $Stamp='test'
   # The bridge's own code decides, so this is the real one.
   $BridgePlugin='${resolve("pinned/multi-agent-bridge-2.1.1/plugins/multi-agent-bridge")}'
-  $env:MULTI_AGENT_BRIDGE_STATE_DIR=if($variable){Join-Path $env:USERPROFILE $variable}else{''}
+  foreach($one in 'MULTI_AGENT_BRIDGE_STATE_DIR','CLAUDE_CODEX_BRIDGE_STATE_DIR','CODEX_CLAUDE_BRIDGE_STATE_DIR'){ [Environment]::SetEnvironmentVariable($one,$(if($place -and $one -eq $variable){Join-Path $env:USERPROFILE $place})) }
   $loaded=$name -notlike 'early-*'; $first=Test-OldData (Get-Program 'node'); $said=''
-  try{ Repair-Channel @(if(!$loaded){'pinned'};if($first.State -eq '异常'){'old'}) *>$null }catch{ $said=$_.Exception.Message }
+  $shown=try{ Repair-Channel @(if(!$loaded){'pinned'};if($first.State -eq '异常'){'old'}) *>&1 | Out-String -Width 2000 }catch{ $said=$_.Exception.Message }
   $last=Test-OldData (Get-Program 'node')
-  "$name|$($first.Id) $($first.State)|$($last.Id) $($last.State)|$said"
+  "$name|$($first.Id) $($first.State)|$($last.Id) $($last.State)|$said|$($shown -replace '\s+',' ')"
 }
 `);
   const lines = out.split(/\r?\n/).map(line => line.split("|"));
-  assert.deepEqual(lines.map(line => line.slice(0, 3)), Object.entries(cases).map(([name, row]) => [name, ...row.slice(4)]));
-  for (const [name, , last, said] of lines) {
-    assert.match(said, last === "old-user 异常" ? /^旧版残留：.*新版会拒绝收发，没有改动/ : name === "in-use" ? /正在使用。请完全退出 Claude 和 Codex/ : /^$/, name);
+  assert.deepEqual(lines.map(line => line.slice(0, 3)), Object.entries(cases).map(([name, row]) => [name, ...row.slice(4, 6)]));
+  for (const [name, , last, said, shown] of lines) {
+    if (["plain", "beside"].includes(name)) assert.ok(shown.includes(`claude-codex-bridge 移到了 ${join(folder, name, dirname(cases[name][3].at(-1)))}`), shown);
+    if (name.includes("variable-old")) assert.match(said, /你用环境变量 (CLAUDE_CODEX|CODEX_CLAUDE)_BRIDGE_STATE_DIR 指定了/);
+    assert.match(said, last === "old-user 异常" ? /^旧版残留：.*新版这样会拒绝收发，没有改动/ : name === "in-use" ? /正在使用。请完全退出 Claude 和 Codex/ : /^$/, name);
     const [entries, links, , after] = cases[name], share = join(folder, name, ".local/share");
     for (const file of after) assert.ok(existsSync(join(folder, name, file)), `${name}: ${file}`);
     const kept = new Set(after.map(file => file.split("/").at(-2)));
     if (existsSync(share)) assert.deepEqual(readdirSync(share).filter(entry => entry.includes("bridge") && !kept.has(entry)), [], name);
     if (name === "beside") assert.deepEqual(after.map(file => readFileSync(join(folder, name, file), "utf8")), ["new", "old"]);
   }
+});
+
+test("a folder opened under another name is the same folder, and what only Codex has does not count", () => {
+  const folder = temporary(), top = script.slice(script.indexOf("$env:Path = @("), script.indexOf("# The two third-party plugins are"));
+  mkdirSync(join(folder, "real")); symlinkSync(join(folder, "real"), join(folder, "link"), "junction");
+  const own = ["C:\\Users\\someone\\AppData\\Local\\OpenAI\\Codex\\bin\\d4f3", "C:\\Users\\someone\\.cache\\codex-runtimes\\primary\\dependencies\\node\\bin", "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1_x64__a\\app\\resources"];
+  const theirs = [`${windows}\\System32`, "C:\\Users\\someone\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin", "C:\\codex tools"], node = dirname(process.execPath);
+  const seen = (...path) => run(join(folder, "link"), [], `${top}\n$Here\n$env:Path`, { PATH: path.join(";") }).split(/\r?\n/);
+  assert.deepEqual(seen(...own, node, ...theirs), [join(folder, "real"), [node, ...theirs].join(";")]);
+  // Without a Node of the user's nobody can tell, and the check says that Node is missing.
+  assert.deepEqual(seen(...theirs, ...own), [join(folder, "link"), theirs.join(";")]);
+});
+
+test("it stops at the door when the folder or the settings are where the channel cannot work", () => {
+  const folder = temporary(), from = script.indexOf("if ($Here.StartsWith("), guard = script.slice(from, script.indexOf("if ($DownloadOnly)", from)).replaceAll("exit 2", "return 'stopped'");
+  assert.equal(guard.match(/'stopped'/g).length, 2);
+  put(folder, { "plain/.claude/settings.json": { env: { OTHER: "D:\\x" } }, "same/.claude/settings.json": { env: { CLAUDE_CONFIG_DIR: join(folder, "same/.claude").replaceAll("\\", "/") } },
+    "moved/.claude/settings.json": { env: { CLAUDE_CONFIG_DIR: "D:\\work" } }, "cache/.claude/settings.json": { env: { CLAUDE_CODE_PLUGIN_CACHE_DIR: "D:\\cache" } }, "codex/.claude/settings.json": { env: { CODEX_HOME: "D:\\codex" } } });
+  const out = run(folder, files, String.raw`
+$constants={${constants}}
+function Enter { ${guard}
+'entered' }
+foreach($line in 'plain||','same||','moved||','cache||','codex||','plain|CLAUDE_CONFIG_DIR|D:\work','plain|CLAUDE_CODE_PLUGIN_CACHE_DIR|D:\cache','plain|CLAUDE_CODE_PLUGIN_CACHE_DIR|own','plain|CODEX_HOME|D:\codex','network||'){
+  $name,$variable,$place=$line -split '\|'; $env:USERPROFILE=Join-Path $PSScriptRoot $(if($name -eq 'network'){'plain'}else{$name}); . $constants
+  if($name -eq 'network'){ $Here='\\server\share\tool' }
+  if($place -eq 'own'){ $place="$env:USERPROFILE\.claude\plugins\" }
+  if($variable){ [Environment]::SetEnvironmentVariable($variable,$place) }
+  "$line $(Enter 6>&1)"
+  if($variable){ [Environment]::SetEnvironmentVariable($variable,$null) }
+}
+`).split(/\r?\n/);
+  assert.deepEqual(out.map(line => line.split(" ").at(-1)), ["entered", "entered", "stopped", "stopped", "stopped", "stopped", "stopped", "entered", "stopped", "stopped"], out.join("\n"));
+  for (const n of [2, 3, 4, 5, 6, 8]) assert.match(out[n], /改到了 D:\\(work|cache|codex)。.*没有做任何改动/);
+  assert.match(out[9], /网络位置.*没有做任何改动/);
+});
+
+test("Claude's own list has the last word on a plugin that looks fine, and no rules are written against it", () => {
+  const good = id => ({ id, version: "1", scope: "user", enabled: true }), ids = ["multi-agent-bridge@keeveeg", "codex@openai-codex", "codex-review@codex-claude-channel"];
+  const list = change => JSON.stringify([good("other@x"), ...ids.map(id => ({ ...good(id), ...change }))], null, 2);
+  const answers = {
+    good: [0, list()], notice: [0, `[notice] an update is ready\n${list()}\nthat was all`], short: [0, JSON.stringify(ids.map(good))],
+    off: [0, list({ enabled: false })], errors: [0, list({ errors: ["Marketplace not found"] })], project: [0, list({ scope: "project" })], nothing: [0, "[]"],
+    // No answer is no reason to doubt what the files say.
+    failed: [1, list({ enabled: false })], dead: ["dead"], garbage: [0, "unknown option --json"], cut: [0, list({ enabled: false }).slice(0, -9)],
+  };
+  const folder = temporary(); put(folder, { "answers.json": answers });
+  const out = run(folder, [...files, "New-Result", "Get-ClaudeList", "Confirm-Loaded", "Test-Loaded", "Test-Due", "Assert-Works", "Repair-Channel"], String.raw`
+. {${constants}}
+$answers=Read-Json "$PSScriptRoot\answers.json"
+function Get-Program($name,[switch]$Bundled){ if($Bundled){'bundled'}else{'other'} }
+function Invoke-Program($path,$arguments){ if("$path $arguments" -ne 'bundled plugin list --json'){throw "asked $path $arguments"}; if($answer[0] -eq 'dead'){throw 'not a program'}; @{Code=$answer[0];Text=$answer[1]} }
+# One that Claude cannot use goes back with the reason, for a second look at whose it is.
+function Test-ClaudePlugin($id,$node,$unread){ New-Result $id 'x' $(if(!$unread -and $done -contains $id){'正常'}else{'异常'}) "$node $unread" }
+foreach($name in '${Object.keys(answers).join("','")}'){
+  $answer=$answers[$name]; $list=Get-ClaudeList
+  "$name " + (@(foreach($id in 'claude-bridge','claude-official','opener'){ $r=Confirm-Loaded (New-Result $id 'x' '正常' 'y') $list 'node'; "$($r.Id) $($r.State)$(if($r.Detail -like 'node *'){" $($r.Detail)"})" }) -join ' ')
+}
+# Left alone, whatever Claude says, and yet said: about that one, or another one that its line names.
+foreach($name in 'good','errors','off'){ $answer=$answers[$name]
+  foreach($id in 'claude-bridge-kept','claude-official-kept'){ $r=Confirm-Loaded (New-Result $id 'x' '注意' 'mine' '没有核对过，一般也能用。') (Get-ClaudeList); "$name $($r.Id) $($r.State) $($r.Detail) $($r.Advice)" } }
+foreach($twin in 'codex@else','codex@other'){ $r=Confirm-Loaded (New-Result 'claude-official-kept' 'x' '注意' "with $twin" 'z') @(@{id='codex@else';scope='user';enabled=$true;errors=@('cache-miss')}); $r.Detail }
+$answer=$answers['off']; $r=Confirm-Loaded (New-Result 'claude-official' 'x' '正常' 'y') (Get-ClaudeList); $r.Advice
+"$((Confirm-Loaded (New-Result 'opener' 'x' '异常' 'y') (Get-ClaudeList)).Id)"
+# The same while installing: whichever plugin Claude does not load, that is where it ends.
+function Test-OldData {@{Id='old';State='正常'}}
+function Install-FromFolder($program,$id){ $script:done+=$id; if($helps){ $script:answer=$answers['good'] } }
+function Install-Official { Install-FromFolder 'x' 'claude-official' }
+function Test-SameTree {$true}
+function Test-Rules { $script:done+='rules'; throw 'reached the rules' }
+foreach($id in 'claude-bridge','opener','claude-official'){
+  foreach($name in 'good','off'){ $answer=$answers[$name]; $done=@(); try{ $null=Repair-Channel @($id,'rules') *>&1 }catch{ $said=$_.Exception.Message }; "$id $name $($done -join '+') $said" }
+  # All its files seem to be there, and Claude cannot read them. It is installed again, and that has to help.
+  foreach($helps in $true,$false){ $answer=$answers['errors']; $done=@($id); try{ $null=Repair-Channel @($id,'rules') *>&1 }catch{ $said=$_.Exception.Message }; "$id $helps $($done -join '+') $said" }
+  $helps=$false
+}
+`).split(/\r?\n/);
+  const fine = "claude-bridge 正常 claude-official 正常 opener 正常", bad = "claude-bridge-user 异常 claude-official-user 注意 opener-user 异常", unread = ["claude-bridge", "claude-official", "opener"].map(id => `${id} 异常 node Marketplace not found`).join(" ");
+  assert.deepEqual(out.slice(0, 11), Object.keys(answers).map(name => `${name} ${["off", "project", "nothing"].includes(name) ? bad : name === "errors" ? unread : fine}`));
+  const kept = (name, why, advice) => [["bridge", ids[0]], ["official", ids[1]]].map(([id, key]) => `${name} claude-${id}-kept 注意 mine${why && `，但 Claude 说 ${key} 有错（${why}），可能用不了`} ${advice}`), whole = "没有核对过，一般也能用。";
+  assert.deepEqual(out.splice(11, 8), [...kept("good", "", whole), ...kept("errors", "Marketplace not found", "没有核对过。"), ...kept("off", "", whole),
+    "with codex@else，但 Claude 说 codex@else 有错（cache-miss），可能用不了", "with codex@other"]);
+  assert.match(out[11], /^审核不受影响.*settings\.json.*known_marketplaces\.json/); assert.equal(out[12], "opener");
+  assert.deepEqual(out.slice(13), ["claude-bridge", "opener", "claude-official"].flatMap(id => [`${id} good ${id}+rules reached the rules`, `${id} off ${id} x：装过了，检查却说：Claude 没有加载它`,
+    `${id} True ${id}+${id}+rules reached the rules`, `${id} False ${id}+${id} x：装过了，检查却说：other Marketplace not found`]));
+});
+
+test("a codex command counts only when it runs, and what is missing is named by its own line", () => {
+  const folder = temporary(), node = process.execPath, cmd = { good: "@echo Usage: codex %~1 [OPTIONS]\r\n", broken: "@echo codex app-server\r\n@node \"%~dp0\\none.js\" %*\r\n", old: "@echo Usage: codex [OPTIONS] [PROMPT]\r\n" };
+  put(folder, Object.fromEntries(Object.entries(cmd).map(([name, text]) => [`${name} bin/codex.cmd`, text]))); put(folder, { "not a program/codex.exe": "" });
+  const out = run(folder, ["New-Result", "Get-Value", "Get-Keys", "Invoke-Program", "Confirm-Loaded", "Test-Channel"], String.raw`
+. {${constants}}
+function Get-Program($name){ if($name -ne 'node'){'x'}elseif($hasNode){'${node}'} }
+function Test-Upstream {$true}
+function Get-CodexSettings {}
+function Read-Json {}
+function Test-Damaged {}
+function Get-ClaudeList { , @() }
+function Test-ClaudePlugin($id){ New-Result $id $id '正常' 'y' }
+foreach($name in 'Test-Desk','Test-Rules','Test-OldData','Test-CodexSection','Test-ClaudeSection','Test-Adapter'){ Set-Item "function:$name" { } }
+$path=$env:Path; $hasNode=$true
+foreach($name in 'good','broken','old','none','not a program'){ $env:Path="$PSScriptRoot\$name$(if($name -ne 'not a program'){' bin'});$path"; $r=@(Test-Channel); $c=$r | Where-Object Id -like 'codex-command*'; "$name|$($c.Id)|$($c.State)|$($c.Detail)|$($c.Advice)" }
+"$(($r | Where-Object Id -like '*-user' | ForEach-Object { "$($_.Id) $($_.State)" }) -join '|')"
+"$(($r | Where-Object Id -eq 'codex-files').Advice)"
+function Get-ClaudeList { , @(@{id=$ClaudePlugins['claude-official'].Key;scope='user';enabled=$true;errors=@('no good')}) }
+function Test-ClaudePlugin($id,$node,$unread){ New-Result $id $id '正常' "$(if($unread){"$node $unread"})" }
+"$((Test-Channel | Where-Object Id -eq 'claude-official').Detail)"
+$hasNode=$false; $r=@(Test-Channel); "$(($r | Where-Object Id -eq 'node').Advice)"; "$(($r | Where-Object Id -eq 'codex-files').Advice)"
+`, { PATH: `${dirname(node)};${windows}\\System32` }).split(/\r?\n/);
+  const at = name => out.find(line => line.startsWith(`${name}|`)).split("|").slice(1);
+  assert.deepEqual(at("good").slice(0, 3), ["codex-command", "正常", join(folder, "good bin/codex.cmd")]); assert.deepEqual(at("none").slice(0, 2), ["codex-command", "异常"]);
+  for (const name of ["broken", "old", "not a program"]) { assert.deepEqual(at(name).slice(0, 2), ["codex-command-user", "注意"], name); assert.match(at(name)[2] + at(name)[3], /运行不了，或者版本太旧，没有改动审核不受影响.*npm uninstall -g @openai\/codex/); }
+  // All three plugins are held against Claude's own list, and here it names none.
+  assert.equal(out[5], "claude-bridge-user 异常|claude-official-user 注意|codex-command-user 注意|opener-user 异常");
+  assert.match(out[6], /config\.toml/); assert.equal(out[7], `${node} no good`, "the second look knows Node.js too"); assert.match(out[8], /Codex 自带的那一份不算/); assert.equal(out[9], "先装好 Node.js，再检查一次。");
+});
+
+test("programs run from this folder, end in time, and are the ones of the desktop apps", () => {
+  const folder = temporary(); mkdirSync(join(folder, "tool folder"));
+  put(folder, { ".local/bin/codex.exe": "", ".local/bin/claude.exe": "", "Claude-Data/a/claude-code/1/claude.exe": "", ".claude/empty.json": "", ".claude/plugins/known_marketplaces.json": " \n" });
+  const out = run(folder, [...files, "Test-Damaged", "Get-Program", "Invoke-Program", "Invoke-Plugin"], String.raw`
+. {${constants}}
+$Here=Join-Path $PSScriptRoot 'tool folder'; $node='${process.execPath}'
+(Invoke-Program $node @('-p','process.cwd()')).Text
+# Ending a program can fail because it is gone by then. That is no reason to stop.
+function taskkill.exe { Stop-Process -Id $args[1] -Force; Write-Error 'The process could not be terminated.' }
+$r=Invoke-Program $node @('-e','setTimeout(()=>{},30000)') 1; "$($r.Code) $($r.Text)"
+"[$(Get-Program 'codex')] $(Get-Program 'claude') $(Get-Program 'claude' -Bundled)"
+$null=New-Item -ItemType Directory "$PSScriptRoot\OpenAI\Codex\bin\x"; $null=New-Item "$PSScriptRoot\OpenAI\Codex\bin\x\codex.exe"; Get-Program 'codex'
+"$(Test-Damaged $Known) $(Test-Damaged "$ClaudeHome\empty.json") $(Test-Damaged "$ClaudeHome\none.json")"; Remove-Item $Known; "$(Test-Damaged $Known)"
+function Invoke-Program { @{Code=1;Text='Error: 拒绝访问。 (os error 5)'} }
+try{ Invoke-Plugin 'codex' 'x' @('add') }catch{ $_.Exception.Message }
+`, { PATH: `${folder}\\.local\\bin;${windows}\\System32` }).split(/\r?\n/);
+  assert.deepEqual(out.slice(0, 4), [join(folder, "tool folder"), "-1 超过 1 秒没有完成", `[] ${join(folder, ".local/bin/claude.exe")} ${join(folder, "Claude-Data/a/claude-code/1/claude.exe")}`, join(folder, "OpenAI/Codex/bin/x/codex.exe")]);
+  assert.deepEqual(out.slice(4, 6), ["True False False", "False"]); assert.match(out[6], /^x：文件正在使用，或者不让写。.*config\.toml 是不是只读/);
+});
+
+test("programs start from a shell that names a proxy in small and in capital letters", () => {
+  const folder = temporary(), file = join(folder, "test.ps1"), quoted = path => `'${path.replaceAll("\\", "/")}'`;
+  writeFileSync(file, `\uFEFF$ErrorActionPreference='Stop'\n${part("Invoke-Program")}
+$Here=$PSScriptRoot; $CodexHome='C:\\of codex'
+@([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -eq 'https_proxy' }).Count
+(Invoke-Program '${process.execPath}' @('-p','[process.env.CODEX_HOME, process.env.CLAUDE_CONFIG_DIR, process.env.https_proxy].join()')).Text
+`);
+  // Node.js and Windows keep one of the two. The shell that comes with Git passes on both.
+  const alias = `alias.both=!https_proxy=a HTTPS_PROXY=a CLAUDE_CONFIG_DIR=x ${quoted(powershell)} -NonInteractive -NoProfile -ExecutionPolicy Bypass -File ${quoted(file)}`;
+  const result = spawnSync("git", ["-c", alias, "both"], { cwd: folder, encoding: "utf8", windowsHide: true, timeout: 40_000 });
+  assert.equal(result.status, 0, result.stderr); assert.deepEqual(result.stdout.trim().split(/\r?\n/), ["2", "C:\\of codex,,a"]);
 });
 
 test("a second window waits for the first, and an unexpected error ends in one plain sentence", () => {
@@ -602,14 +804,16 @@ $null=$other.AddArgument('${name}').AddArgument($ready).AddArgument($leave)
 test("programs that cannot read their settings stop the repair, and their own words stay hidden", () => {
   const out = run(temporary(), ["New-Result", "Get-Blocker"], String.raw`
 function Get-Program($name){ if($name -notin $absent){$name} }
-function Invoke-Program($path){@{Code=[int]($path -in $failing);Text='bad line: secret'}}
+function Invoke-Program($path){ if($path -in $dead){throw 'not a program'}; @{Code=[int]($path -in $failing);Text='bad line: secret'}}
 $ok=New-Result 'rules' 'x' '异常' 'y'; $user=New-Result 'claude-bridge-user' 'a' '异常' 'b' 'c' $true; $note=New-Result 'claude-official-user' 'a' '注意' 'b' 'c'; $unread=New-Result 'codex-files' 'd' '异常' 'e' 'f'
 foreach($case in @(@(),@()),@(@('claude'),@()),@(@(),@('claude','git'))){ $failing,$absent=$case; "$(@(Get-Blocker @($ok,$note) $false) -join '|')" + '.' }
 $failing=$absent=@(); foreach($all in $false,$true){ "$(@(Get-Blocker @($ok,$user,$unread) $all) -join '|')." }
+$dead=@('claude'); Get-Blocker @($ok) $false
 `).split(/\r?\n/);
-  assert.equal(out[0], "."); assert.match(out[1], /^Claude 读不出自己的设置[^|]*settings\.json\.$/); assert.match(out[2], /^Git：[^|]*\|Claude 桌面版：[^|]*\.$/);
+  assert.equal(out[0], "."); assert.match(out[1], /^Claude 读不出自己的设置[^|]*settings\.json[^|]*known_marketplaces\.json\.$/); assert.match(out[2], /^Git：[^|]*\|Claude 桌面版：[^|]*等它准备好\.$/);
   assert.ok(!out.join("").includes("secret"));
-  assert.deepEqual(out.slice(3), ["a：b。c|d：e。f.", "d：e。f."]);
+  assert.deepEqual(out.slice(3, 5), ["a：b。c|d：e。f.", "d：e。f."]);
+  assert.match(out[5], /^Claude 桌面版：[^|]*等它准备好。[^|]*就是 claude 坏了[^|]*$/); assert.equal(out.length, 6);
 });
 
 test("the review desk counts as trusted only through itself or a parent", () => {
@@ -655,6 +859,18 @@ try{
   assert.deepEqual(saved.map(name => readFileSync(join(folder, "codex-review", name), "utf8")), ["%USERPROFILE%\\one;C:\\two", "C:\\one", "%USERPROFILE%\\one;"]);
 });
 
+test("what a virus scanner still holds is moved as soon as it lets go", () => {
+  const out = run(temporary(), ["Move-Written"], String.raw`
+$from=Join-Path $PSScriptRoot 'new [1]'; $to=Join-Path $PSScriptRoot 'there [1]'; $null=[IO.Directory]::CreateDirectory("$from\deep"); [IO.File]::WriteAllText("$from\deep\file.txt",'x')
+# Another program reading one file is enough for Windows to refuse, and it ends while the move is waiting.
+$held=[IO.File]::Open("$from\deep\file.txt",'Open','Read','None'); $waited=0
+function Start-Sleep($Seconds){ $script:waited+=$Seconds; if($waited -eq $ends){ $held.Dispose() } }
+$ends=9; try{ Move-Written $from $to; 'moved' }catch{ "$waited refused $([bool]$_.Exception.Message) $(Test-Path -LiteralPath $to)" }
+$ends=2; $waited=0; Move-Written $from $to; "$waited $(Get-Content -LiteralPath "$to\deep\file.txt") $(Test-Path -LiteralPath $from)"
+`);
+  assert.deepEqual(out.split(/\r?\n/), ["4 refused True False", "2 x False"]);
+});
+
 test("a step that needs GitHub is tried again, without what the last try left behind", () => {
   const folder = temporary(), out = run(folder, ["Invoke-Online"], String.raw`
 $left=Join-Path $PSScriptRoot 'half [1]'; $waited=@()
@@ -677,11 +893,14 @@ test("a download is used only at the pinned commit and Codex gets a catalogue th
   git("init", "-q"); git("add", "."); git("commit", "-qm", "x"); git("tag", "v2.1.1");
   const base = `file:///${join(folder, "remote").replaceAll("\\", "/")}/`;
   const gitFolder = dirname(execFileSync("where.exe", ["git.exe"], { encoding: "utf8" }).split(/\r?\n/)[0]);
-  const out = run(folder, ["Read-Text", "Get-TreeHash", "Get-TreeDigest", "Get-Program", "Invoke-Program", "Invoke-Online", "Test-Upstream", "Save-Upstream", "Write-BridgeCatalog"], String.raw`
+  const out = run(folder, ["Read-Text", "Get-TreeHash", "Get-TreeDigest", "Get-Program", "Invoke-Program", "Invoke-Online", "Test-Upstream", "Move-Written", "Save-Upstream", "Write-BridgeCatalog"], String.raw`
 $Stamp='test';$CodexHome=Join-Path $PSScriptRoot '.codex'
 $BridgeSource=Join-Path $PSScriptRoot 'pinned\bridge'
 $item=@{Folder=$BridgeSource;Repo='KeeVeeG/multi-agent-bridge';Tag='v2.1.1';Commit='0000000000000000000000000000000000000000';From='compatibility\native';Plugin='plugins\multi-agent-bridge';Digest='0'}
 function Try-Save { try{ Save-Upstream $item; 'saved' }catch{ $_.Exception.Message } }
+# Each of its moves is refused once.
+$refused=@{}; function Start-Sleep {}
+function Move-Item($LiteralPath,$Destination){ if($isStuck -and $LiteralPath -like '*.new-*'){ throw 'held for good' }; if(!$refused["$LiteralPath $Destination"]){ $refused["$LiteralPath $Destination"]=1; throw 'held' }; Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination }
 "commit: $(Try-Save) / $(Test-Path $BridgeSource)"
 $item.Commit='${git("rev-parse", "HEAD")}'
 "digest: $(Try-Save) / $(Test-Path $BridgeSource)"
@@ -699,6 +918,9 @@ Remove-Item (Join-Path $BridgeSource 'LICENSE')
 "missing: $(Test-Upstream $item)"
 Copy-Item (Join-Path "$BridgeSource.bak-channel-test" 'LICENSE') $BridgeSource
 Remove-Item -Recurse "$BridgeSource.bak-channel-test"
+# What was there still works, and stays when the new one never gets into its place.
+Set-Content (Join-Path $BridgeSource 'plugins\multi-agent-bridge\added.mjs') 'x'; $isStuck=$true
+"stuck: $(Try-Save) / $(Test-Path (Join-Path $BridgeSource 'plugins\multi-agent-bridge\added.mjs'))"
 `, {
     PATH: `${gitFolder};${windows}\\System32`, GIT_CONFIG_GLOBAL: "NUL", GIT_CONFIG_COUNT: "3", // The last one is what a newer Git does by itself.
     GIT_CONFIG_KEY_0: `url.${base}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/", GIT_CONFIG_KEY_1: "safe.directory", GIT_CONFIG_VALUE_1: "*",
@@ -706,7 +928,7 @@ Remove-Item -Recurse "$BridgeSource.bak-channel-test"
   });
   assert.match(out, /commit: .*不是核对过的提交，没有使用 \/ False/);
   assert.match(out, /digest: .*和核对过的不一样，没有使用 \/ False/);
-  assert.match(out, /first: saved\r?\nnow: True\r?\nadded: False\r?\nagain: saved \/ True \/ 1\r?\nmissing: False/);
+  assert.match(out, /first: saved\r?\nnow: True\r?\nadded: False\r?\nagain: saved \/ True \/ 1\r?\nmissing: False\r?\nstuck: held for good \/ True/);
   assert.deepEqual(readdirSync(join(folder, "pinned")), ["bridge"]);
   assert.deepEqual(readdirSync(join(folder, "pinned/bridge")).sort(), [".agents", ".claude-plugin", "LICENSE", "plugins"]);
   assert.equal(readFileSync(join(folder, "pinned/bridge/plugins/multi-agent-bridge/scripts/mcp.mjs"), "utf8"), "// line\n// line\n");

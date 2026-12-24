@@ -351,6 +351,8 @@ export function install(root, originalPath, mode="check") {
   const manifest=join(root,".claude-plugin","plugin.json");
   inside(root,manifest);
   if (JSON.parse(read(manifest)).version !== "1.0.6") throw Error("不是已验证的 1.0.6，没有改动");
+  // Before the first download there is nothing to restore from, and with the four files as they came nothing to restore.
+  if (mode==="restore" && !existsSync(originalPath) && [...patched].every(([name,digest])=>sha(readFileSync(join(root,name)))===digest)) return "stock";
   const brokerFile=join(root,"scripts","app-server-broker.mjs");
   const files=[
     describe(root,join(root,"scripts","codex-companion.mjs"),join(dirname(dirname(originalPath)),"codex-companion.mjs"),commandStock,renderCommand),

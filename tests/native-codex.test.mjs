@@ -194,11 +194,15 @@ for(const transport of ["direct","broker"]) test("Codex 0.179 + companion ("+tra
 
 // TOML has several spellings for one and the same table, and only Codex knows them all.
 test("Codex reads its own settings, whatever way they are written, and says when it cannot",{timeout:90_000},()=>{
-  const home=temp(),name="multi-agent-bridge@keeveeg",off={plugins:{[name]:false},marketplaces:{}},none={plugins:{},marketplaces:{}};
+  const home=temp(),name="multi-agent-bridge@keeveeg",off={plugins:{[name]:false},marketplaces:{},isOff:false},none={plugins:{},marketplaces:{},isOff:false};
   const path="\\\\?\\D:\\some folder";
   for(const [config,expected] of [
     [`[plugins."${name}"]\nenabled = false\n`,off],[`[plugins . "${name}"]\nenabled=false\n`,off],[`[plugins]\n"${name}" = { enabled = false }\n`,off],[`plugins."${name}".enabled = false\n`,off],
-    [`[plugins.'${name}']\n[marketplaces.keeveeg]\nsource_type = 'local'\nsource = '${path}'\n`,{plugins:{[name]:true},marketplaces:{keeveeg:{type:"local",source:path}}}],
+    [`[plugins.'${name}']\n[marketplaces.keeveeg]\nsource_type = 'local'\nsource = '${path}'\n`,{plugins:{[name]:true},marketplaces:{keeveeg:{type:"local",source:path}},isOff:false}],
+    // A plugin does nothing either when only its server is off, or when plugins are off as a whole.
+    [`[plugins."${name}"]\nenabled = true\n[plugins."${name}".mcp_servers.multi-agent-bridge]\nenabled = false\n`,off],
+    [`[plugins."${name}"]\n[plugins."${name}".mcp_servers.multi-agent-bridge]\nenabled = true\n`,{...off,plugins:{[name]:true}}],
+    ["[features]\nplugins = false\n",{...none,isOff:true}],["[features]\nplugins = true\n",none],["features.plugins = false\n",{...none,isOff:true}],
     [null,none],["",none],['[plugins."x"\n',null],['[plugins."x@y"]\nenabled = "no"\n',null],
   ]) {
     if(config!==null)writeFileSync(join(home,"config.toml"),config);
