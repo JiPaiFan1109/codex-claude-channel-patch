@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 480" width="1000" height="480" role="img" aria-labelledby="t d" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',system-ui,sans-serif" font-size="13" fill="#24292f">
+  <title id="t">两个应用配合的示意图</title>
+  <desc id="d">左边是 Codex：用户说“审核”，Codex 回答已在 Claude 里自动打开对话“读书笔记 协作复核”，稍后收到 Claude 的结论。右边是 Claude：侧栏的协作复核分区里有这个对话，Claude 只读检查后写下结论并发回。</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#57606a"/></marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="999" height="479" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+
+  <!-- Codex -->
+  <rect x="20" y="20" width="425" height="420" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+  <path d="M175 20v420" stroke="#eaeef2"/>
+  <text x="36" y="48" font-size="16" font-weight="700">Codex</text>
+  <rect x="28" y="66" width="139" height="92" rx="8" fill="#fff4d6" stroke="#e3c46b"/>
+  <text x="38" y="88" font-weight="700">协作复核</text>
+  <text x="38" y="114" font-size="12">Codex Companion…</text>
+  <text x="38" y="140" font-size="12">Codex Companion…</text>
+  <text x="38" y="190" font-size="12" fill="#57606a">最近</text>
+  <rect x="28" y="200" width="139" height="28" rx="6" fill="#eaeef2"/>
+  <text x="38" y="219" font-size="12">整理读书笔记</text>
+  <text x="38" y="247" font-size="12">旅行计划</text>
+
+  <rect x="371" y="36" width="58" height="32" rx="10" fill="#dbe7ff"/>
+  <text x="400" y="57" text-anchor="middle" font-size="14" font-weight="700">审核</text>
+  <text x="191" y="98">已在 Claude 里自动打开对话</text>
+  <text x="191" y="120">「读书笔记 协作复核」，正在审核。</text>
+  <text x="191" y="142">已放进「协作复核」分区。</text>
+  <text x="191" y="164">结论会自动发回这个聊天。</text>
+  <path d="M191 192h56M373 192h56" stroke="#d0d7de"/>
+  <text x="310" y="196" text-anchor="middle" font-size="12" fill="#57606a">你可以去忙别的，稍后</text>
+  <rect x="191" y="214" width="238" height="100" rx="8" fill="#fdf0e8" stroke="#e8b99a"/>
+  <text x="203" y="235" font-size="12" fill="#57606a">来自 Claude</text>
+  <text x="203" y="258" font-weight="700">不同意</text>
+  <text x="203" y="280">导出时会漏掉最后一行，</text>
+  <text x="203" y="302">在 export.py 第 42 行。</text>
+  <text x="191" y="344">Claude 找到 1 个问题，我核对过，</text>
+  <text x="191" y="366">确实存在。要我现在改好吗？</text>
+  <rect x="191" y="396" width="238" height="28" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="203" y="415" font-size="12" fill="#6e7781">改完再说一次“审核”就会复查</text>
+
+  <!-- arrows -->
+  <text x="500" y="104" text-anchor="middle" font-size="12">自动送过去</text>
+  <path d="M456 118h86" stroke="#57606a" stroke-width="2" marker-end="url(#a)"/>
+  <text x="500" y="250" text-anchor="middle" font-size="12">审完自动发回</text>
+  <path d="M544 264h-86" stroke="#57606a" stroke-width="2" marker-end="url(#a)"/>
+
+  <!-- Claude -->
+  <rect x="555" y="20" width="425" height="420" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+  <path d="M710 20v420" stroke="#eaeef2"/>
+  <text x="571" y="48" font-size="16" font-weight="700">Claude</text>
+  <rect x="563" y="66" width="139" height="92" rx="8" fill="#fff4d6" stroke="#e3c46b"/>
+  <text x="573" y="88" font-weight="700">协作复核</text>
+  <rect x="567" y="98" width="131" height="26" rx="6" fill="#f3dfa6"/>
+  <text x="573" y="115" font-size="12">读书笔记 协作复核</text>
+  <text x="573" y="141" font-size="12">个人网站 协作复核</text>
+  <text x="573" y="190" font-size="12" fill="#57606a">最近</text>
+  <text x="573" y="219" font-size="12">你自己的其他对话</text>
+
+  <rect x="726" y="36" width="238" height="78" rx="8" fill="#eaf1ff" stroke="#b6ccf5"/>
+  <text x="738" y="57" font-size="12" fill="#57606a">来自 Codex</text>
+  <text x="738" y="79">请复核刚才的改动，</text>
+  <text x="738" y="101">重点看导出功能。</text>
+  <text x="726" y="148">只读检查：看文件、看提交记录、</text>
+  <text x="726" y="170">运行测试，不改你的项目。</text>
+  <text x="726" y="214" font-weight="700">不同意</text>
+  <text x="726" y="238">1. 导出时会漏掉最后一行，</text>
+  <text x="726" y="260">在 export.py 第 42 行，已复现。</text>
+  <text x="726" y="300">结论已发回 Codex 的聊天。</text>
+
+  <text x="500" y="464" text-anchor="middle" font-size="12" fill="#57606a">示意图，不是真实截图。项目和内容是举例。</text>
+</svg>

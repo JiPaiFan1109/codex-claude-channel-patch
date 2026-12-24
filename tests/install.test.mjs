@@ -1,0 +1,154 @@
+// Installs the whole channel for real into an empty profile folder and checks the result.
+// It uses the Claude and Codex programs of this computer and downloads from GitHub, but not
+// your settings: every program is told another profile and another CODEX_HOME.
+//   powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify.ps1 -Install
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
+
+const cli = process.env.REVIEW_TEST_CLI, claudeCli = process.env.REVIEW_TEST_INSTALL, windows = process.env.SystemRoot;
+const skip = !claudeCli && "set REVIEW_TEST_INSTALL to the path of claude.exe to run it";
+const read = path => existsSync(path) ? readFileSync(path, "utf8") : "";
+const real = [".claude/settings.json", ".claude/CLAUDE.md", ".claude/plugins/installed_plugins.json", ".claude/plugins/known_marketplaces.json", ".codex/config.toml", ".codex/AGENTS.md"].map(name => join(homedir(), name));
+
+// Node 22 can exit in a recursive cpSync on Windows.
+function copy(from, to) {
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) statSync(join(from, name)).isDirectory() ? copy(join(from, name), join(to, name)) : cpSync(join(from, name), join(to, name));
+}
+
+test("an empty profile ends up with the whole channel, and later runs respect what the user changed", { skip, timeout: 900_000 }, () => {
+  assert.ok(cli && existsSync(cli), "set REVIEW_TEST_CLI to the codex.exe of the Codex desktop app");
+  mkdirSync("work/tmp", { recursive: true });
+  const run = mkdtempSync(resolve("work/tmp", "install-")), home = join(run, "some one"), tool = join(run, "通道 tool");
+  for (const name of [".gitattributes", "check-channel.ps1", "plugin", "section", "shim", "rules"]) {
+    if (existsSync(name)) statSync(name).isDirectory() ? copy(name, join(tool, name)) : (mkdirSync(tool, { recursive: true }), cpSync(name, join(tool, name)));
+  }
+  // The profile of the test has no desktop app, so this stands for the Codex it bundles.
+  const bundled = join(home, "AppData/Local/OpenAI/Codex/bin/test");
+  mkdirSync(bundled, { recursive: true });
+  const code = readFileSync("shim/codex-shim.cs", "utf8"), from = code.indexOf("        string root ="), to = code.indexOf("        if (exe == null)");
+  writeFileSync(join(run, "stand-in.cs"), `\uFEFF${code.slice(0, from)}        string root = "", exe = @"${cli}";\n${code.slice(to)}`);
+  execFileSync(join(windows, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"), ["-nologo", `-out:${join(bundled, "codex.exe")}`, join(run, "stand-in.cs")]);
+  mkdirSync(join(home, ".claude")); mkdirSync(join(home, ".codex"));
+  writeFileSync(join(home, ".claude/CLAUDE.md"), "# 我原来的规则\n");
+
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:anthropic|claude|codex|openai|multi_agent)/i.test(name)));
+  const path = Object.keys(env).find(name => name.toLowerCase() === "path");
+  const own = join(home, ".local/bin");
+  Object.assign(env, { USERPROFILE: home, HOME: home, CODEX_HOME: join(home, ".codex"), [path]: env[path].split(delimiter).filter(folder => folder && !existsSync(join(folder, "codex.exe")) && !existsSync(join(folder, "codex.cmd"))).join(delimiter) });
+  const runFrom = (place, ...args) => spawnSync(join(windows, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(place, "check-channel.ps1"), ...args], { cwd: run, env, encoding: "utf8", windowsHide: true, timeout: 300_000 });
+  const channel = (...args) => runFrom(tool, ...args);
+  const before = real.map(read);
+  const settingsFile = join(home, ".claude/settings.json");
+
+  // Two copies of the extension would open every review twice, so it installs nothing next to another one.
+  const occupied = JSON.stringify({ theme: "dark", enabledPlugins: { "codex-review@elsewhere": true } });
+  writeFileSync(settingsFile, occupied);
+  const refused = channel("-Repair");
+  assert.equal(refused.status, 2, refused.stdout + refused.stderr);
+  assert.match(refused.stdout, /没有做任何改动[^]*codex-review@elsewhere/);
+  assert.equal(read(settingsFile), occupied);
+  assert.equal(read(join(home, ".claude/CLAUDE.md")), "# 我原来的规则\n");
+  for (const name of [".codex/AGENTS.md", ".codex/config.toml", ".claude/codex-claude-channel", ".local"]) assert.ok(!existsSync(join(home, name)), name);
+  writeFileSync(settingsFile, JSON.stringify({ theme: "dark" }));
+
+  const first = channel("-Repair");
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  const result = first.stdout.slice(first.stdout.indexOf("现在的结果"));
+  assert.equal(result.match(/\[正常\]/g)?.length, 12, result);
+  assert.doesNotMatch(result, /\[异常\]/);
+  // What only the user can do is left, and only that: no Claude window belongs to this profile.
+  assert.deepEqual(result.match(/\[注意\].*/g).map(line => /：(.+)/.exec(line)[1]), ["现在没有打开的 Claude 对话，没有检查", "还没有被 Claude 信任，审核新项目时会停在提示上"], result);
+  const desk = join(home, ".local/share/codex-review/desk");
+  assert.ok(existsSync(desk));
+
+  const settings = JSON.parse(read(settingsFile));
+  assert.equal(settings.theme, "dark");
+  assert.deepEqual(settings.enabledPlugins, { "multi-agent-bridge@keeveeg": true, "codex-review@codex-claude-channel": true, "codex@openai-codex": true });
+  assert.ok(read(join(home, ".claude/CLAUDE.md")).startsWith("# 我原来的规则\n\n<!-- codex-claude-channel:start "));
+  assert.ok(read(join(home, ".codex/AGENTS.md")).includes(join(tool, "check-channel.ps1")));
+  assert.match(read(join(home, ".claude/plugins/cache/openai-codex/codex/1.0.6/scripts/lib/codex.mjs")), /fileNewCompanionTask/);
+  assert.match(read(join(home, ".codex/config.toml")), /\[marketplaces\.keeveeg\]\s+source_type = "local"/);
+  assert.equal(spawnSync(join(own, "codex.exe"), ["--version"], { env, encoding: "utf8" }).stdout, spawnSync(cli, ["--version"], { encoding: "utf8" }).stdout);
+
+  // The user opens the folder in Claude and accepts it.
+  writeFileSync(join(home, ".claude.json"), JSON.stringify({ ...JSON.parse(read(join(home, ".claude.json")) || "{}"), projects: { [desk.replaceAll("\\", "/")]: { hasTrustDialogAccepted: true } } }));
+  env[path] += delimiter + own;
+  const kept = [".claude/settings.json", ".claude/CLAUDE.md", ".codex/config.toml", ".codex/AGENTS.md", ".claude/plugins/installed_plugins.json"].map(name => join(home, name)), after = kept.map(read);
+  const second = channel("-Repair");
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  assert.match(second.stdout, /没有异常，有 1 处要留意/);
+  assert.doesNotMatch(second.stdout, /开始安装/);
+  assert.deepEqual(kept.map(read), after);
+
+  // The user goes back to another version of the official plugin and switches incoming messages off.
+  const claude = (...args) => {
+    let result;
+    // GitHub is often out of reach for a moment.
+    for (let n = 0; n < 4 && result?.status !== 0; n++) result = spawnSync(claudeCli, ["plugin", ...args], { cwd: run, env, encoding: "utf8", windowsHide: true, timeout: 120_000 });
+    assert.equal(result.status, 0, `${args.join(" ")}: ${result.stdout}${result.stderr}`);
+  };
+  claude("uninstall", "codex@openai-codex", "--scope", "user", "--keep-data");
+  claude("marketplace", "remove", "openai-codex");
+  claude("marketplace", "add", "openai/codex-plugin-cc#v1.0.5");
+  claude("install", "codex@openai-codex", "--scope", "user");
+  const options = () => JSON.parse(read(settingsFile)).pluginConfigs?.["multi-agent-bridge@keeveeg"]?.options;
+  writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(read(settingsFile)), pluginConfigs: { "multi-agent-bridge@keeveeg": { options: { receivePeerMessages: false } } } }));
+  const notes = ["codex-openai-codex", "multi-agent-bridge-keeveeg"].map(name => join(home, ".claude/plugins/data", name, "note.txt"));
+  for (const note of notes) { mkdirSync(dirname(note), { recursive: true }); writeFileSync(note, "mine"); }
+  const version = () => JSON.parse(read(join(home, ".claude/plugins/installed_plugins.json"))).plugins["codex@openai-codex"].map(record => record.version);
+  const chosen = kept.map(read), third = channel("-Repair");
+  assert.equal(third.status, 0, third.stdout + third.stderr);
+  assert.match(third.stdout, /用的是你原来装的 1\.0\.5，没有改动/);
+  assert.doesNotMatch(third.stdout, /开始安装/);
+  assert.deepEqual(kept.map(read), chosen);
+
+  // Only with -Replace. The data of both plugins and the option stay.
+  const swapped = channel("-Repair", "-Replace");
+  assert.equal(swapped.status, 0, swapped.stdout + swapped.stderr);
+  assert.match(swapped.stdout, /会换成核对过的固定版：Claude 里的 Codex 官方插件（现在用的是你原来装的 1\.0\.5）/);
+  assert.match(swapped.stdout.slice(swapped.stdout.indexOf("现在的结果")), /官方插件 1\.0\.6 已打好补丁/);
+  assert.deepEqual(version(), ["1.0.6"]); assert.deepEqual(options(), { receivePeerMessages: false }); assert.deepEqual(notes.map(read), ["mine", "mine"]);
+
+  // A changed copy is left alone too, and -Replace brings back the plain one.
+  const cache = join(home, ".claude/plugins/cache/openai-codex/codex/1.0.6");
+  appendFileSync(join(cache, "scripts/lib/git.mjs"), "\n// mine\n"); writeFileSync(join(cache, "scripts/extra.mjs"), "");
+  const left = channel("-Repair");
+  assert.equal(left.status, 0, left.stdout + left.stderr);
+  assert.match(left.stdout, /和核对过的 1\.0\.6 不一样，没有改动/); assert.ok(existsSync(join(cache, "scripts/extra.mjs")));
+  // Also when Claude does not load it any more, because it lost track of the source.
+  const known = join(home, ".claude/plugins/known_marketplaces.json"), { "openai-codex": source, ...others } = JSON.parse(read(known));
+  assert.ok(source); writeFileSync(known, JSON.stringify(others));
+  const untracked = channel("-Repair");
+  assert.equal(untracked.status, 0, untracked.stdout + untracked.stderr);
+  assert.match(untracked.stdout, /没有装好，里面又有改过的内容，没有改动/); assert.doesNotMatch(untracked.stdout, /开始安装/); assert.ok(existsSync(join(cache, "scripts/extra.mjs")));
+  const fresh = channel("-Repair", "-Replace");
+  assert.match(fresh.stdout.slice(fresh.stdout.indexOf("现在的结果")), /官方插件 1\.0\.6 已打好补丁/);
+  assert.ok(!existsSync(join(cache, "scripts/extra.mjs")) && !read(join(cache, "scripts/lib/git.mjs")).includes("// mine")); assert.deepEqual(notes.map(read), ["mine", "mine"]);
+
+  // A lost file comes back by itself, because nothing else in the plugin differs.
+  unlinkSync(join(cache, "scripts/lib/git.mjs"));
+  assert.match(channel().stdout, /\[异常\] Claude 里的 Codex 官方插件：少了一些文件/);
+  const whole = channel("-Repair");
+  assert.equal(whole.status, 0, whole.stdout + whole.stderr); assert.ok(existsSync(join(cache, "scripts/lib/git.mjs")));
+  assert.match(whole.stdout.slice(whole.stdout.indexOf("现在的结果")), /官方插件 1\.0\.6 已打好补丁/); assert.deepEqual(notes.map(read), ["mine", "mine"]);
+
+  // The folder of this project moves, and a file of the plugin gets lost.
+  const moved = join(run, "moved tool");
+  renameSync(tool, moved); unlinkSync(join(cache, "scripts/codex-companion.mjs"));
+  const lost = runFrom(moved);
+  assert.equal(lost.status, 1, lost.stdout + lost.stderr);
+  assert.equal(lost.stdout.match(/\[异常\]/g)?.length, 4, lost.stdout);
+  const mended = runFrom(moved, "-Repair");
+  assert.equal(mended.status, 0, mended.stdout + mended.stderr);
+  assert.doesNotMatch(mended.stdout.slice(mended.stdout.indexOf("现在的结果")), /\[异常\]/);
+  assert.ok(read(join(home, ".codex/config.toml")).includes(join(moved, "pinned")) && !read(join(home, ".codex/config.toml")).includes(tool));
+  for (const name of [".claude/CLAUDE.md", ".codex/AGENTS.md"]) assert.ok(read(join(home, name)).includes(join(moved, "check-channel.ps1")) && !read(join(home, name)).includes(tool), name);
+  assert.deepEqual(options(), { receivePeerMessages: false }); assert.deepEqual(notes.map(read), ["mine", "mine"]);
+  assert.deepEqual(real.map(read), before, "the real settings changed");
+});

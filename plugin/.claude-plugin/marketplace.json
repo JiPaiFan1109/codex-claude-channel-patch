@@ -1,0 +1,11 @@
+{
+  "name": "codex-claude-channel",
+  "owner": { "name": "codex-claude-channel-patch" },
+  "plugins": [
+    {
+      "name": "codex-review",
+      "source": "./codex-review",
+      "description": "Opens a Claude conversation for a review that Codex asks for."
+    }
+  ]
+}

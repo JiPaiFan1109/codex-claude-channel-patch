@@ -1,0 +1,295 @@
+# 给 AI 的还原指南
+
+这份文件写给 Claude、Codex 或其他能运行命令的 AI 助手。
+
+- 用户让你“装好”或“还原”这个协作通道：从头照做。
+- 用户只是让你分析、评价这个项目：读就行，不要运行安装。
+
+## 要还原成什么样
+
+下面几条全部做到，才算还原完成。
+
+| 编号 | 用户看到的效果 |
+| --- | --- |
+| A | 在 Codex 里说“审核”“复核”“让 Claude 看看”或“交给 Claude”，Codex 不再询问，直接送审 |
+| B | Claude 自动打开对话「项目名 协作复核」，放进侧栏的「协作复核」分区，只读检查。Claude 没开着时先自动打开它。前提是第 3 步已经建好分区 |
+| C | 结论自动发回发起审核的那个 Codex 聊天，第一行是“同意”或“不同意” |
+| D | 同一个项目再次送审，续用同一个对话。用户说另开时才新开。按回车开始的备用对话没有登记，不会被续用 |
+| E | 在 Claude 里说“让 Codex 复核一下”，结果自动带回来。留下的 `Codex Companion Task…` 任务自动放进 Codex 侧栏的「协作复核」分区 |
+| F | 两边可以互相发消息，按规则每方最多 5 条。发布、删除、付款、改权限和对外发送，仍要用户亲口说 |
+| G | 换 Claude 账号或 Codex 账号后不用重装 |
+
+## 动手之前
+
+安装会改用户两边的全局设置，还会写入长期有效的授权。先做这三件事，得到用户明确同意再往下：
+
+1. 用大白话告诉用户会改什么，内容见 `README.md` 的“装之前要知道的”。
+2. 请用户看 `rules/collaboration.md`，它会原样写进两边的全局规则。特别指出两条长期授权：用户说“审核”时 Codex 直接送审，不再询问；用户要求协作时，两边可以互相发消息。
+3. 提醒用户：每次审核两边都花额度，项目内容会同时发给两家公司的 AI。
+
+整个过程中：
+
+- 登录、信任文件夹、权限提示，都由用户自己点。不要替用户点，也不要为了少弹提示去改权限模式。
+- 命令被权限或沙箱拦下时，按正常流程申请许可。申请不到就请用户双击 `安装或修复.cmd`，不要换写法绕过去。
+- 不要手工改 `settings.json`、`config.toml`、`registry.json` 和插件缓存。脚本会先核对、再备份、再改，手工改会让检查结果失真。“检查结果对照”里写明要改的除外。
+- 不要顺手把插件升级到新版本。补丁只核对过固定的版本。
+
+## 第 1 步：检查准备工作
+
+在 PowerShell 里运行：
+
+```powershell
+node --version
+git --version
+Get-ChildItem "$env:LOCALAPPDATA\OpenAI\Codex\bin\*\codex.exe" -ErrorAction SilentlyContinue
+Get-ChildItem "$env:LOCALAPPDATA\Claude-Data\*\claude-code\*\*\claude.exe", "$env:LOCALAPPDATA\Claude-Data\*\claude-code\*\claude.exe", "$env:APPDATA\Claude\claude-code\*\claude.exe" -ErrorAction SilentlyContinue
+"CLAUDE_CONFIG_DIR=$env:CLAUDE_CONFIG_DIR  CODEX_HOME=$env:CODEX_HOME"
+```
+
+| 应该看到 | 不是这样时 |
+| --- | --- |
+| Node 是 v20 或更高 | 经用户同意安装 Node.js 长期支持版，再重启 Claude 和 Codex |
+| 有 Git 版本号 | 经用户同意安装 Git |
+| 至少一个 `codex.exe` | 请用户安装 Codex 桌面版，登录并打开一次 |
+| 至少一个 `claude.exe` | 请用户安装 Claude 桌面版，登录并打开一次 Code 页，等它准备好 |
+| 两个变量都是空的，或者就是 `~/.claude`、`~/.codex` | 这套通道只支持默认位置，停下来告诉用户 |
+
+电脑上不一定有 `claude` 这个命令。后面要用 `claude plugin …` 时，就换成上面找到的 `claude.exe` 的完整路径，前面加 `&`。
+
+## 第 2 步：下载并安装
+
+先定一个以后不会移动的文件夹。用户的规则写了项目放哪里，就按规则来，没写就问。不要放在临时文件夹或当前对话的临时工作目录，Claude 会直接从这里的 `pinned` 文件夹运行桥接插件。
+
+```powershell
+git clone https://github.com/JiPaiFan1109/codex-claude-channel-patch.git '目标文件夹'
+powershell -NoProfile -ExecutionPolicy Bypass -File '目标文件夹\check-channel.ps1' -Repair
+```
+
+第二条命令要联网，还要写用户文件夹。一般一两分钟，连不上 GitHub 时会自动再试两次，所以超时留到 10 分钟。它可以重复运行，只处理有“异常”的项目。顺序是先装插件，最后才写规则。哪一步失败就停在那里，后面的都不做。
+
+| 退出码 | 意思 | 接下来 |
+| --- | --- | --- |
+| 0 | 没有“异常”，可能还有“注意” | 做第 3 步。刚装完时“审核台”和“Claude 侧栏的「协作复核」分区”两行可能是“注意”，属于正常，做完第 3 步再看 |
+| 1 | 有“异常”，或者停在了某一步 | 看“停在这一步”和“异常”后面的原因，处理后再运行一次，会接着做完 |
+| 2 | 没有做任何改动：还缺东西，有要用户先决定的事，项目文件夹不完整，设置文件夹不在默认位置，或者另一个安装窗口正在安装 | 看红字写的原因。“先处理好”下面列的，一条条和用户商量，再运行一次。另一个窗口在装的，等它做完再检查 |
+
+**用户自己装过、写过的东西，不要替他换。** 检查结果写着“没有改动”的都是这种，先把那一行告诉用户，再按他的决定做：
+
+- 写着“想换成核对过的固定版，运行 … -Replace”的：说清楚会把哪个插件从哪个版本换成哪个版本。插件的数据文件夹会留下。官方插件是先卸再装，用户在它里面改过的内容会没有，它在 Claude 设置里的选项也会被清掉（1.0.5 和 1.0.6 没有选项）。桥接插件的选项会留下。用户同意才在命令末尾加 `-Replace`，它会把所有写着这句话的一起换掉。
+- 那一行是“注意”、写着“一般也能用”的，留着不换也行。官方插件不是 1.0.6 时，只是做不到上面 E 的自动归类，G 里换 Codex 账号后要重开 Claude。
+- 那一行是“注意”、写着“/codex: 开头的命令现在用不了”的，A 到 D 不受影响，E 做不到。要不要处理由用户决定。
+- 那一行是“异常”的，说明插件没有装好，不处理就装不下去。
+- 写着“装着旧版 …，两版不能同时用”的：桥接插件以前的名字。经用户同意，由你卸掉那一个，保留它的数据，再安装一次。它的数据文件夹会由安装脚本收好。
+- 写着“设置里开着 …，但它没有装好”的：多半是从别的电脑带过来的设置，或者插件文件被清掉了。问用户还要不要它。不要就去掉那条开关，要就先把它装好，再安装一次。
+- 写着“所以这里不会替你换”的：同一个来源还有别的插件，或者同一个插件另外装在某个项目里，移走来源会连带卸掉它们并删掉数据。请用户自己决定，不要手工移走来源。
+- 写着“Claude 还没有读过登记的来源”的：请用户把 Claude 完全退出再打开，再检查一次。
+- 被关掉的、只装在某个项目里的，照那一行后面的说明做。
+- 规则里已经有用户自己写的“Claude 与 Codex 协作”一节：把两份内容的差别讲给用户听，由他决定改标题、合并还是不装。
+- 规则文件“不是 UTF-8 编码”：经用户同意，先备份，再转成 UTF-8，内容不变。“现在读不出来”：多半有别的程序正在用它，请用户关掉那个程序再来。
+- 有 `~/.codex/AGENTS.override.md`：Codex 只读这个文件，不读 `AGENTS.md`。和用户商量把内容并进 `AGENTS.md`，原文件改名留着。
+- 规则里 `codex-claude-channel` 的开头和结尾标记对不上，或者送审命令不见了：给用户看那一节。用户在里面加过内容的，先记下来。用户同意后，把那一节连同标记删掉，再安装一次，最后把记下的内容补到两行标记之间。
+
+## 第 3 步：请用户做的事
+
+这几步必须由用户完成，一次说清楚：
+
+1. **重开两个应用。** 把 Codex 和 Claude 完全退出再打开，只关窗口不算。这会打断你自己，所以先把后面的步骤告诉用户，请他重开以后回到这个对话说“继续”。
+2. **信任审核台。** 在 Claude 的 Code 页新开一个对话，文件夹选 `C:\Users\用户名\.local\share\codex-review\desk`，弹出提示时点“信任”。还没被 Claude 信任的项目都在这个空文件夹里审，这样不会加载项目自带的设置。
+3. **建 Claude 分区。** 在这个对话里说：“在侧栏建一个名叫 协作复核 的分区”。
+   如果你就是 Claude 桌面版里的对话，可以自己用侧栏工具做：先用 `list_sections` 查，确认没有同名的分区才用 `create_section` 建。不要建出两个同名分区，那样两个都不会用。
+   这一步要在第一次送审之前做。建分区之前开的复核对话不会自动补进去，要请用户手动移一次。
+
+Codex 的分区由安装脚本建好，重开 Codex 后应该出现在侧栏。用户说没看到时，不要让他再建一个同名的，两个同名分区会让自动归类停下来。先运行第 4 步的检查，看“Codex 侧栏的「协作复核」分区”那一行：
+
+- “正常”：分区已经有了，只是侧栏没显示。请用户完全退出 Codex 再打开，核对登录的是不是安装时的账号，Codex 的版本是不是不低于 `README.md` 里“核对时的版本”。还是没有，就如实告诉用户，任务照常能用。
+- “还没有这个分区”：再运行一次安装，由脚本来建。
+
+正在进行的旧聊天还记着旧规则。要在旧聊天里用，先让它“重新读一遍全局规则”。
+
+## 第 4 步：验收
+
+先检查设置：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File '目标文件夹\check-channel.ps1'
+```
+
+应该有 14 行，全部是“正常”。检查时要在 Claude 的 Code 页开着至少一个对话，下面这一行才会是“正常”。它说明扩展真的在运行，分区也找到了：
+
+```text
+[正常] Claude 侧栏的「协作复核」分区：Claude 复核扩展 1.0.0，「协作复核」可见，共 0 条。
+```
+
+如果写的是“现在没有打开的 Claude 对话，没有检查”，说明还没有验证到，请用户打开一个对话再检查一次。
+
+再真实走一遍。这会花两边的额度，先问用户愿不愿意，用一个小项目：
+
+| 请用户做 | 应该看到 | 对应 |
+| --- | --- | --- |
+| 在 Codex 里打开小项目，说“审核” | Codex 说“已在 Claude 里自动打开对话「… 协作复核」，正在审核。已放进「协作复核」分区。” | A、B |
+| 看 Claude 侧栏 | 「协作复核」里多了这个对话，正在检查 | B |
+| 等它审完 | 结论出现在原来的 Codex 聊天，第一行是“同意”或“不同意” | C |
+| 在 Codex 里再说一次“审核” | Codex 说“已交给 Claude 现有的复核对话” | D |
+| 在 Claude 里说“让 Codex 用一句话介绍这个文件夹” | 结果带回 Claude，Codex 的「协作复核」里多一条 `Codex Companion Task…` | E |
+
+不要用 `codex exec` 之类的命令冒充用户去触发审核，那样验证不了 A 和 C。
+
+汇报时分清楚：哪些实际看到了，哪些没有试。
+
+## 检查结果对照
+
+| 那一行 | 不正常时怎么办 |
+| --- | --- |
+| Node 运行环境 | 装 Node.js 20 或更高的长期支持版，重启两个应用 |
+| 第三方插件的固定版本 | 没下载成，或者 `pinned` 里的文件被改过。确认能打开 github.com，再运行一次安装，会重新下载，原来的留作备份 |
+| Codex 的设置 | 平时没有这一行，出现就是读不出 Codex 的设置，这时什么都不会改。先再检查一次。还是这样，就备份 `~/.codex/config.toml`，只修坏掉的格式，改之前给用户看 |
+| Codex 里的桥接插件 | “没有改动”：见第 2 步。其他情况运行安装。提示文件正在使用时，请用户完全退出 Codex 再来 |
+| Claude 里的桥接插件 | 同上 |
+| Claude 里的 Codex 官方插件 | 同上 |
+| codex 命令 | 运行安装，它会补一个转发到桌面版的小程序。也可以改用 `npm install -g @openai/codex` |
+| 说“审核”自动开 Claude 对话 | “已经有另一份扩展”：先问用户留哪一份。其他“没有改动”：见第 2 步。其余情况运行安装 |
+| Claude 侧栏的「协作复核」分区 | “没有找到同名分区”：做第 3 步的第 3 点。“存在重名分区”：请用户改掉多余的名字。“已隐藏”：请用户在侧栏显示它。“没有已加载分区功能的 Claude 对话响应”：在 Claude 的 Code 页打开任意一个对话，刚装完就重开 Claude。上一行不正常时没有这一行 |
+| Claude 的“审核台”文件夹 | 做第 3 步的第 2 点 |
+| Claude 交给 Codex 的任务自动归类 | “没有打”：官方插件的版本或内容不同，见第 2 步。官方插件没装好时没有这一行。其他情况运行安装。安装以后还是“没有查成”，运行 `node "目标文件夹\section\apply-companion.mjs" check` 看原因 |
+| Codex 侧栏的「协作复核」分区 | 没有分区：运行安装。重名：请用户改掉多余的名字。用户说看不见：见第 3 步，不要再建一个。有任务没进分区：可能是用户自己移走的，不要擅自整理 |
+| 旧版残留 | 运行安装，会把旧版桥接插件的数据文件夹收好。提示正在使用时，请用户完全退出两个应用再来。写着“你用环境变量或链接指定”的是用户自己安排的，不要移动：按桥接插件仓库里 [docs/REFERENCE.md](https://github.com/KeeVeeG/multi-agent-bridge/blob/v2.1.1/docs/REFERENCE.md) 的“Upgrading from 1.x or 0.x”一节和用户商量 |
+| Claude 的设置文件 | 平时没有这一行，出现就是文件内容坏了。先备份那个文件，只修坏掉的格式，改之前给用户看，修好再运行一次 |
+| Claude 接收开关 | 被关掉了，先问用户是不是有意的。要打开的话，先备份 `~/.claude/settings.json`，再把里面桥接插件的 `receivePeerMessages` 改成 `true`，或者去掉写着 `hold`、`refuse` 的 `crossSessionInbound` |
+| 两边的协作规则 | 缺了或工具位置变了：运行安装。两边不一样：问用户以哪边为准，再同步。写着“没有改动”的：见第 2 步 |
+
+送审时扩展怎么做，见 [plugin/codex-review/README.md](plugin/codex-review/README.md)。每种提示的原文和含义，在 `plugin/codex-review/scripts/ask-claude.mjs` 的 `report` 里。
+
+## 各部分做什么
+
+**Codex 找 Claude**
+
+```text
+用户在 Codex 说“审核”
+→ ~/.codex/AGENTS.md 里的规则，让 Codex 运行 ask-claude.mjs，要审的内容从标准输入传进去
+→ 脚本在 ~/.local/share/codex-review/requests 写一个请求文件
+→ 每个打开着的 Claude 桌面对话都加载了 codex-review 扩展，每 1.5 秒看一次，第一个抢到的负责处理
+   ├ registry.json 里记着这个项目的对话：把请求发给它
+   └ 没有：新开对话「项目名 协作复核」，移进「协作复核」分区，再读回来确认
+→ 复核对话按 ~/.claude/CLAUDE.md 里同样的规则只读检查，用桥接插件的 send 把结论发回原来的 Codex 聊天
+```
+
+没有对话响应时，脚本用 `claude://` 链接打开 Claude。还是不行，就在 Claude 里填好一条草稿，等用户按回车。
+
+结论能自动发回，靠的是 Codex 运行命令时自带的 `CODEX_THREAD_ID`。没有它（例如在普通终端里手动运行脚本）也能送审，但结论只留在 Claude 的对话里。
+
+**Claude 找 Codex**
+
+```text
+用户在 Claude 说“让 Codex 复核一下”
+→ Claude 按规则用官方插件的 /codex: 功能
+→ 官方插件通过 Codex 自带的 app-server 建任务
+→ 补丁在任务建好、还没开始跑的时候，把它放进唯一的「协作复核」分区，再读回来确认
+→ 任务完成，官方插件把结果带回 Claude
+```
+
+**给官方插件打的补丁**（`section/apply-companion.mjs`，四个文件都在插件的 `scripts` 文件夹里）
+
+| 文件 | 改了什么 |
+| --- | --- |
+| `lib/codex.mjs` | 新建的长期任务放进分区。分区操作最多等 2.5 秒，失败也不影响任务。任务已经建出来以后出错，不再换方式重建，避免跑两遍 |
+| `app-server-broker.mjs` | 从建任务到开始运行之间，不让别的请求插进来 |
+| `lib/broker-lifecycle.mjs` | 后台服务只在启动时读一次登录信息，所以每次用它之前先核对账号。账号变了：服务空闲就换一个新的，还在忙就不打扰它，新任务单独启动 Codex。认不出账号（`config.toml` 里设成登录存在系统凭据库，或者没有 `auth.json`）：不共用服务，每个任务都单独启动。启动等待从 2 秒加长到 12 秒，启动失败时结束它自己启动的进程 |
+| `codex-companion.mjs` | 在 Windows 上取消任务时，进程恰好已经退出，不再误报失败 |
+
+打补丁前，会用整体摘要核对整个插件是不是那次提交的内容。改过、少了或者多了一个文件，都不打。只放过 Claude 自己放的 `.in_use` 和 `.orphaned_at`。四个文件有一个写不进去，就把已经换的还原。连还原也写不进去时会报出是哪几个文件，再运行一次会接着处理。
+
+**其他文件**
+
+- `plugin/`：装到 `~/.claude/codex-claude-channel`，由 Claude 从那里加载。
+- `rules/collaboration.md`：写进两边全局规则的模板，`{{TOOL}}` 会换成本项目所在的文件夹。第一行和最后一行是标记，脚本只认、只改标记之间的内容。规则文件是链接的，直接写进原文件，链接不会断开。用户在里面改过的内容会留下，只要送审那条命令还在。
+- `shim/codex-shim.cs`：桌面版自带的 `codex.exe` 每次更新都换文件夹，这个小程序总是转发到最新的一份。
+- `pinned/`：安装时下载，见 [THIRD-PARTY.md](THIRD-PARTY.md)。每次检查都会核对里面全部文件的摘要。桥接插件自带的 Codex 清单会跟着主分支自动更新，所以安装脚本另写一份只指向本机文件夹的清单。
+
+**限制和保护**
+
+| 项目 | 数值 |
+| --- | --- |
+| 自动新开的对话 | 每小时最多 6 个，结果不明的也算 |
+| 一次送审的说明 | 最多 20000 字 |
+| 没人处理的请求 | 最多等 90 秒，然后作废，不会过后突然冒出来 |
+| 结果不明的请求 | 不自动重发，避免重复开对话 |
+| 由哪个对话来开 | 自动模式的对话优先，其他模式的多等 4 秒 |
+
+**数据放在哪**
+
+| 位置 | 内容 |
+| --- | --- |
+| `~/.local/share/codex-review/registry.json` | 每个项目对应哪个复核对话。读不出来时不要清空，先问用户 |
+| `~/.local/share/codex-review/requests` | 送审请求和回执，明文。下一次送审时清掉超过一天的，以后不再送审就一直留着 |
+| `~/.local/share/codex-review/desk` | 审核台，空文件夹 |
+| `~/.local/share/codex-review/rules` | 两边规则文件的完整副本，修复时用。规则正常时，每次检查都会更新 |
+| `~/.local/share/codex-review/user-path.bak-channel-*.txt` | 改 PATH 之前的原值 |
+| `~/.local/share/multi-agent-bridge` | 桥接插件的消息记录，明文 |
+| `~/.local/share/old-codex-claude-desktop-bridge-*`、`old-claude-codex-bridge-*` | 安装时收起来的旧版消息记录，明文。多数人没有 |
+
+## 换账号
+
+都保存在本机，不用重装。
+
+- 换了 Claude 账号：侧栏分区跟着账号走，重做第 3 步的第 3 点。旧账号的复核对话在新账号里打不开，下次送审会自动另开。
+- 换了 Codex 账号：官方插件是打过补丁的 1.0.6 时不用做什么，下一个任务自动用新账号。是别的版本时，请用户把 Claude 完全退出再打开。
+- 清理、重装过 Claude 或 Codex：运行安装，再重开两个应用。
+
+## 换用更新的插件版本
+
+不要直接改版本号。先读新旧两版的差别，再改 `check-channel.ps1` 里的标签、提交和摘要，`section/apply-companion.mjs` 里的摘要和修改位置，跑完全部测试再装。
+
+## 卸载
+
+先征得用户同意，再请用户等两边的任务都停下来。
+
+**1. 卸插件。** 只卸本项目装的。先运行一次检查，看两边的桥接插件、官方插件和扩展这四行：写着“固定版”的是本项目装的；写着“没有改动”“没有另装一份”或者“你原来登记的来源”的当成用户自己的，跳过它的卸载和移走来源。被关掉的分不出是谁装的，先问用户。这四行里还有别的“异常”时，先安装一次修好再看。“自动归类”那一行写着“没有打”，或者没有这一行时，没有补丁要还原，跳过还原补丁那一条。
+
+```powershell
+$tool = '本项目的文件夹'
+$claude = (Get-Command claude.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (!$claude) { $claude = Get-ChildItem "$env:LOCALAPPDATA\Claude-Data\*\claude-code\*\*\claude.exe", "$env:LOCALAPPDATA\Claude-Data\*\claude-code\*\claude.exe", "$env:APPDATA\Claude\claude-code\*\claude.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 -ExpandProperty FullName }
+
+node "$tool\section\apply-companion.mjs" restore                     # 还原官方插件的四个文件，应显示 stock。显示 different：里面有用户改过的，没有还原，先给他看
+& $claude plugin uninstall codex-review@codex-claude-channel --scope user
+& $claude plugin uninstall multi-agent-bridge@keeveeg --scope user --keep-data
+codex plugin remove multi-agent-bridge@keeveeg
+& $claude plugin list
+codex plugin list
+```
+
+提示文件正在使用时，请用户完全退出 Codex，再运行那一条。
+
+官方插件可以留着单独用，问用户要不要一起卸。要的话运行 `& $claude plugin uninstall codex@openai-codex --scope user --keep-data`，再列一次插件。
+
+然后移走来源。移走一个来源，会把从它装的插件全部卸掉，连数据也删掉，所以逐个看最后列出的插件：还有以 `@` 加这个来源名结尾的，就不移走它，包括装在某个项目里的和已经关掉的。Claude 和 Codex 分开看，只运行确认过的那几条。下面每次新开命令窗口，都要先重新运行上面给 `$claude` 赋值的两行。
+
+```powershell
+& $claude plugin marketplace remove codex-claude-channel --scope user   # Claude 里没有 …@codex-claude-channel 了
+& $claude plugin marketplace remove keeveeg --scope user                # Claude 里没有 …@keeveeg 了
+codex plugin marketplace remove keeveeg                                 # Codex 里没有 …@keeveeg 了
+& $claude plugin marketplace remove openai-codex --scope user           # Claude 里没有 …@openai-codex 了
+```
+
+**2. 重开两个应用。** 请用户把 Claude 和 Codex 都完全退出再打开，再回到这个对话。桥接插件还在运行时，它的数据文件夹删不干净，或者会被重新建出来。
+
+**3. 删文件。** 逐项问用户，同意的才删：
+
+- `~/.claude/CLAUDE.md` 和 `~/.codex/AGENTS.md` 里，从 `<!-- codex-claude-channel:start` 那一行到 `<!-- codex-claude-channel:end -->` 那一行，连同这两行。其余内容不动。用户改过这一节的，先给他看一眼。
+- `~/.claude/codex-claude-channel` 和 `~/.local/share/codex-review`。
+- `~/.local/share/multi-agent-bridge`，两边互发的消息记录，删了找不回来。旁边有 `old-codex-claude-desktop-bridge-…` 或 `old-claude-codex-bridge-…` 的，是旧版的消息记录。
+- `~/.claude/plugins/data` 里的 `multi-agent-bridge-keeveeg` 和 `codex-openai-codex`，插件自己保存的数据，后一个是 Codex 任务记录。插件还留着的，不要删它的。
+- `~/.local/bin/codex.exe`，如果是安装时补的。官方插件还留着的，不要删它，也不要动 PATH，否则 `/codex:` 开头的命令用不了。文件夹里没有别的程序了，再把 `~/.local/bin` 从用户的 PATH 里去掉。Claude 的命令行也可能装在这个文件夹里，先看清楚。
+- 安装时留下的备份 `*.bak-channel-日期时间`，在 `~/.claude`、`~/.claude/plugins` 和 `~/.codex` 里。用 `-Replace` 换掉过用户原来的插件时，原来的版本和来源记在这些备份里，用户想装回去就先照着装，再删。
+- 本项目的文件夹，连同里面下载的 `pinned`，最后才删。
+
+侧栏的「协作复核」分区和里面的对话由用户自己决定。
+
+## 运行测试
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify.ps1 -Install
+```
+
+第二条会再在空白的模拟用户文件夹里完整安装、修复和替换一遍，约五分钟。测试不改用户的设置，不联系模型，也不花额度。
