@@ -160,7 +160,7 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   const steps = read("RESTORE.md").split(/^## 卸载$/m)[1].split(/^## /m)[0], blocks = [...steps.matchAll(/^```powershell\r?\n([^]*?)^```/gm)].map(match => match[1]), official = /& \$claude plugin uninstall codex@openai-codex [^`]+/.exec(steps)[0];
   assert.equal(blocks.length, 3); assert.ok(blocks[0].includes("'本项目的文件夹'"));
   const removal = join(run, "remove.ps1"), sign = "--- installed in Codex";
-  writeFileSync(removal, "\uFEFF[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + [blocks[0].replace("本项目的文件夹", moved), blocks[1], official, `'${sign}'`, "& $codex plugin list --json", blocks[2]].join("\n"));
+  writeFileSync(removal, "\uFEFF[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + [blocks[0].replace("本项目的文件夹", () => moved.replaceAll("'", "''")), blocks[1], official, `'${sign}'`, "& $codex plugin list --json", blocks[2]].join("\n"));
   const removed = spawnSync(join(windows, "System32/WindowsPowerShell/v1.0/powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", removal], { cwd: run, env, encoding: "utf8", windowsHide: true, timeout: 180_000 }), said = removed.stdout + removed.stderr;
   assert.ok(removed.stdout.includes(join(moved, "pinned")), said); assert.match(removed.stdout, /^stock\r?$/m);
   assert.deepEqual(JSON.parse(/\{[^]*?^\}/m.exec(removed.stdout.split(sign)[1])[0]).installed, [], said);

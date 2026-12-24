@@ -11,6 +11,8 @@ const windows = process.env.SystemRoot;
 const powershell = join(windows, "System32/WindowsPowerShell/v1.0/powershell.exe");
 mkdirSync("work/tmp", { recursive: true });
 const temporary = () => mkdtempSync(resolve("work/tmp", "checker-"));
+// This project can be in any folder, so a path goes into PowerShell code as a string of its own.
+const literal = path => `'${path.replaceAll("'", "''")}'`;
 // Every folder and plugin the script knows, for the profile named in USERPROFILE at that moment.
 const constants = "$Here=$PSScriptRoot\n" + script.slice(script.indexOf("$Pinned = "), script.indexOf("#region Files"));
 const files = ["Read-Text", "ConvertFrom-JsonText", "Read-Json", "Get-Value", "Get-Keys", "Test-SamePath", "Get-TreeHash", "Test-SameTree", "Get-TreeDigest", "Backup-Beside"];
@@ -60,7 +62,7 @@ function Show-Odd($Tokens,$File){
     if($t.NestedTokens){ Show-Odd $t.NestedTokens $File }
   }
 }
-foreach($file in '${resolve("check-channel.ps1")}','${resolve("tests/verify.ps1")}'){
+foreach($file in ${literal(resolve("check-channel.ps1"))},${literal(resolve("tests/verify.ps1"))}){
   $tokens=$errors=$null
   $null=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
   $errors | ForEach-Object { "$file $($_.Extent.StartLineNumber) $($_.Message)" }
@@ -192,7 +194,7 @@ test("a plugin the user already has is neither replaced nor repaired", () => {
     ["claude-official", { ghost: "codex@elsewhere", seen: true }, "claude-official-user", note, false],
     ["claude-official", { twin: "bridge-claude-codex@claude-codex-local" }, "claude-official", bad, false],
     ["claude-official", { near: "codex@elsewhere" }, "claude-official-user", note, false, /codex@elsewhere 装在项目 D:\\x 里，现在找不到这个文件夹。.*建一个同名的空文件夹/],
-    ["claude-official", { near: "codex@elsewhere", project: folder }, "claude-official-user", note, false, /codex@elsewhere 装在项目 \S+ 里，那一份要在那里卸。$/],
+    ["claude-official", { near: "codex@elsewhere", project: folder }, "claude-official-user", note, false, /codex@elsewhere 装在项目 .+ 里，那一份要在那里卸。$/],
     ["claude-official", { beside: "other@openai-codex" }, "claude-official-user", note, false],
     // Registered in one of the two places only, or differently in each.
     ["claude-official", { source: github(), known: null, version: "1.0.6", beside: "other@openai-codex" }, "claude-official-user", note, false],
@@ -288,7 +290,7 @@ test("a plugin the user already has is neither replaced nor repaired", () => {
   const out = run(folder, [...files, ...checks], String.raw`
 $constants={${constants}}
 function Get-PatchState { Read-Text (Join-Path $env:USERPROFILE 'patch.txt') }
-function Test-Upstream { Test-Path (Join-Path $env:USERPROFILE 'downloaded.txt') }
+function Test-Upstream { Test-Path -LiteralPath (Join-Path $env:USERPROFILE 'downloaded.txt') }
 '${cases.map(([id]) => id).join(",")}' -split ',' | ForEach-Object -Begin {$n=0} {
   $env:USERPROFILE=Join-Path $PSScriptRoot "$n";$n++
   . $constants
@@ -367,7 +369,7 @@ $cache=@{ whole=Join-Path $PSScriptRoot 'whole'; changed=Join-Path $PSScriptRoot
 function Read-Json($path){ $files[$path] }
 function Get-PatchState { $patch }
 function Get-CodexSettings { $files['codex'] }
-function Test-CodexFiles($key){ if($key -ceq $Bridge){ Test-Path "$CodexBridge\scripts\mcp.mjs" }else{ $key -like '*@elsewhere' } }
+function Test-CodexFiles($key){ if($key -ceq $Bridge){ Test-Path -LiteralPath "$CodexBridge\scripts\mcp.mjs" }else{ $key -like '*@elsewhere' } }
 function Assert-Works {}
 function Get-ClaudeList { if($fails){ , @($ClaudePlugins.Values | ForEach-Object { @{id=$_.Key;scope='user';enabled=$true;errors=@('no good')} }) } }
 function Get-Program($name){ $name }
@@ -506,8 +508,8 @@ function Invoke-Program($path,$arguments,$seconds){
     $found=@(if($n%2){"$('1'*40) refs/tags/v1.0.6";"$commit refs/tags/v1.0.6^{}"}else{"$commit refs/tags/v1.0.6"})
     return @{Code=[int]($broken -eq 'offline');Text=(($found+"$($Upstream[1].Commit) refs/tags/v1.0.60") -join [char]10).Replace(' ',[string][char]9)}
   }
-  "$line"|Out-File -Append -Encoding utf8 $log
-  @{Code=[int]($broken -and $line -like "* $broken*");Text='token=abc failed'}
+  "$line"|Out-File -Append -Encoding utf8 -LiteralPath $log
+  @{Code=[int]($broken -and $line.Contains(" $broken"));Text='token=abc failed'}
 }
 function Test-Upstream {$true}
 function Get-ClaudeList {}
@@ -518,7 +520,7 @@ foreach($n in 0..${cases.length - 1}){
   $case=Read-Json (Join-Path $env:USERPROFILE 'case.json'); $broken=$case['fails']; $Replace=[bool]$case['yes']
   $caught=''
   try{ Repair-Channel @('codex-bridge','claude-bridge','opener','claude-official','rules') }catch{ $caught=$_.Exception.Message }
-  "$caught|$([bool](Test-Path $ClaudeRules))|$([bool](Test-Path $CodexRules))"
+  "$caught|$([bool](Test-Path -LiteralPath $ClaudeRules))|$([bool](Test-Path -LiteralPath $CodexRules))"
 }
 `);
   const lines = out.split(/\r?\n/).filter(line => line.includes("|")), log = n => existsSync(join(folder, `${n}.log`)) ? readFileSync(join(folder, `${n}.log`), "utf8").replace(/^\uFEFF/, "").trim().split(/\r?\n/) : [];
@@ -599,7 +601,7 @@ test("records of an older bridge are put away, but not from under anyone who kee
   }
   const out = run(folder, [...files, "New-Result", "Invoke-Program", "Test-OldData", "Repair-Channel"], String.raw`
 $constants={${constants}}
-function Get-Program($name){ if($name -eq 'node'){'${process.execPath}'} }
+function Get-Program($name){ if($name -eq 'node'){${literal(process.execPath)}} }
 function Test-Upstream { $loaded }
 function Save-AllUpstream { $script:loaded=$true }
 function Test-ClaudePlugin { New-Result 'claude-official' 'x' '异常' 'y' }
@@ -608,7 +610,7 @@ $variables='${Object.entries(cases).map(([name, [, , place, , , , variable = "MU
 foreach($line in $variables){
   $name,$variable,$place=$line -split '='; $env:USERPROFILE=Join-Path $PSScriptRoot $name; . $constants; $Stamp='test'
   # The bridge's own code decides, so this is the real one.
-  $BridgePlugin='${resolve("pinned/multi-agent-bridge-2.1.1/plugins/multi-agent-bridge")}'
+  $BridgePlugin=${literal(resolve("pinned/multi-agent-bridge-2.1.1/plugins/multi-agent-bridge"))}
   foreach($one in 'MULTI_AGENT_BRIDGE_STATE_DIR','CLAUDE_CODEX_BRIDGE_STATE_DIR','CODEX_CLAUDE_BRIDGE_STATE_DIR'){ [Environment]::SetEnvironmentVariable($one,$(if($place -and $one -eq $variable){Join-Path $env:USERPROFILE $place})) }
   $loaded=$name -notlike 'early-*'; $first=Test-OldData (Get-Program 'node'); $said=''
   $shown=try{ Repair-Channel @(if(!$loaded){'pinned'};if($first.State -eq '异常'){'old'}) *>&1 | Out-String -Width 2000 }catch{ $said=$_.Exception.Message }
@@ -719,7 +721,7 @@ test("a codex command counts only when it runs, and what is missing is named by 
   put(folder, Object.fromEntries(Object.entries(cmd).map(([name, text]) => [`${name} bin/codex.cmd`, text]))); put(folder, { "not a program/codex.exe": "" });
   const out = run(folder, ["New-Result", "Get-Value", "Get-Keys", "Invoke-Program", "Confirm-Loaded", "Test-Channel"], String.raw`
 . {${constants}}
-function Get-Program($name){ if($name -ne 'node'){'x'}elseif($hasNode){'${node}'} }
+function Get-Program($name){ if($name -ne 'node'){'x'}elseif($hasNode){${literal(node)}} }
 function Test-Upstream {$true}
 function Get-CodexSettings {}
 function Read-Json {}
@@ -749,14 +751,14 @@ test("programs run from this folder, end in time, and are the ones of the deskto
   put(folder, { ".local/bin/codex.exe": "", ".local/bin/claude.exe": "", "Claude-Data/a/claude-code/1/claude.exe": "", ".claude/empty.json": "", ".claude/plugins/known_marketplaces.json": " \n" });
   const out = run(folder, [...files, "Test-Damaged", "Get-Program", "Invoke-Program", "Invoke-Plugin"], String.raw`
 . {${constants}}
-$Here=Join-Path $PSScriptRoot 'tool folder'; $node='${process.execPath}'
+$Here=Join-Path $PSScriptRoot 'tool folder'; $node=${literal(process.execPath)}
 (Invoke-Program $node @('-p','process.cwd()')).Text
 # Ending a program can fail because it is gone by then. That is no reason to stop.
 function taskkill.exe { Stop-Process -Id $args[1] -Force; Write-Error 'The process could not be terminated.' }
 $r=Invoke-Program $node @('-e','setTimeout(()=>{},30000)') 1; "$($r.Code) $($r.Text)"
 "[$(Get-Program 'codex')] $(Get-Program 'claude') $(Get-Program 'claude' -Bundled)"
 $null=New-Item -ItemType Directory "$PSScriptRoot\OpenAI\Codex\bin\x"; $null=New-Item "$PSScriptRoot\OpenAI\Codex\bin\x\codex.exe"; Get-Program 'codex'
-"$(Test-Damaged $Known) $(Test-Damaged "$ClaudeHome\empty.json") $(Test-Damaged "$ClaudeHome\none.json")"; Remove-Item $Known; "$(Test-Damaged $Known)"
+"$(Test-Damaged $Known) $(Test-Damaged "$ClaudeHome\empty.json") $(Test-Damaged "$ClaudeHome\none.json")"; Remove-Item -LiteralPath $Known; "$(Test-Damaged $Known)"
 function Invoke-Program { @{Code=1;Text='Error: 拒绝访问。 (os error 5)'} }
 try{ Invoke-Plugin 'codex' 'x' @('add') }catch{ $_.Exception.Message }
 `, { PATH: `${folder}\\.local\\bin;${windows}\\System32` }).split(/\r?\n/);
@@ -765,11 +767,11 @@ try{ Invoke-Plugin 'codex' 'x' @('add') }catch{ $_.Exception.Message }
 });
 
 test("programs start from a shell that names a proxy in small and in capital letters", () => {
-  const folder = temporary(), file = join(folder, "test.ps1"), quoted = path => `'${path.replaceAll("\\", "/")}'`;
+  const folder = temporary(), file = join(folder, "test.ps1"), quoted = path => `'${path.replaceAll("\\", "/").replaceAll("'", "'\\''")}'`;
   writeFileSync(file, `\uFEFF$ErrorActionPreference='Stop'\n${part("Invoke-Program")}
 $Here=$PSScriptRoot; $CodexHome='C:\\of codex'
 @([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -eq 'https_proxy' }).Count
-(Invoke-Program '${process.execPath}' @('-p','[process.env.CODEX_HOME, process.env.CLAUDE_CONFIG_DIR, process.env.https_proxy].join()')).Text
+(Invoke-Program ${literal(process.execPath)} @('-p','[process.env.CODEX_HOME, process.env.CLAUDE_CONFIG_DIR, process.env.https_proxy].join()')).Text
 `);
   // Node.js and Windows keep one of the two. The shell that comes with Git passes on both.
   const alias = `alias.both=!https_proxy=a HTTPS_PROXY=a CLAUDE_CONFIG_DIR=x ${quoted(powershell)} -NonInteractive -NoProfile -ExecutionPolicy Bypass -File ${quoted(file)}`;
@@ -891,7 +893,8 @@ test("a download is used only at the pinned commit and Codex gets a catalogue th
   writeFileSync(join(remote, "LICENSE"), "MIT\n");
   const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd: remote, encoding: "utf8" }).trim();
   git("init", "-q"); git("add", "."); git("commit", "-qm", "x"); git("tag", "v2.1.1");
-  const base = `file:///${join(folder, "remote").replaceAll("\\", "/")}/`;
+  // Not a file:// address: Git cannot open one with a ' in it, and this project can be anywhere.
+  const base = `${join(folder, "remote").replaceAll("\\", "/")}/`;
   const gitFolder = dirname(execFileSync("where.exe", ["git.exe"], { encoding: "utf8" }).split(/\r?\n/)[0]);
   const out = run(folder, ["Read-Text", "Get-TreeHash", "Get-TreeDigest", "Get-Program", "Invoke-Program", "Invoke-Online", "Test-Upstream", "Move-Written", "Save-Upstream", "Write-BridgeCatalog"], String.raw`
 $Stamp='test';$CodexHome=Join-Path $PSScriptRoot '.codex'
@@ -901,9 +904,9 @@ function Try-Save { try{ Save-Upstream $item; 'saved' }catch{ $_.Exception.Messa
 # Each of its moves is refused once.
 $refused=@{}; function Start-Sleep {}
 function Move-Item($LiteralPath,$Destination){ if($isStuck -and $LiteralPath -like '*.new-*'){ throw 'held for good' }; if(!$refused["$LiteralPath $Destination"]){ $refused["$LiteralPath $Destination"]=1; throw 'held' }; Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination }
-"commit: $(Try-Save) / $(Test-Path $BridgeSource)"
+"commit: $(Try-Save) / $(Test-Path -LiteralPath $BridgeSource)"
 $item.Commit='${git("rev-parse", "HEAD")}'
-"digest: $(Try-Save) / $(Test-Path $BridgeSource)"
+"digest: $(Try-Save) / $(Test-Path -LiteralPath $BridgeSource)"
 $expected=@{}
 $real=(Get-Command Test-Upstream).ScriptBlock
 function Test-Upstream($Item,$Folder){ $script:digest=Get-TreeDigest $Folder; $true }
@@ -911,16 +914,16 @@ function Test-Upstream($Item,$Folder){ $script:digest=Get-TreeDigest $Folder; $t
 Set-Item function:Test-Upstream $real
 $item.Digest=$digest
 "now: $(Test-Upstream $item)"
-Set-Content (Join-Path $BridgeSource 'plugins\multi-agent-bridge\added.mjs') 'x'
+Set-Content -LiteralPath (Join-Path $BridgeSource 'plugins\multi-agent-bridge\added.mjs') 'x'
 "added: $(Test-Upstream $item)"
-"again: $(Try-Save) / $(Test-Upstream $item) / $(@(Get-ChildItem (Split-Path $BridgeSource) -Filter '*.bak-channel-test').Count)"
-Remove-Item (Join-Path $BridgeSource 'LICENSE')
+"again: $(Try-Save) / $(Test-Upstream $item) / $(@(Get-ChildItem -LiteralPath (Split-Path $BridgeSource) -Filter '*.bak-channel-test').Count)"
+Remove-Item -LiteralPath (Join-Path $BridgeSource 'LICENSE')
 "missing: $(Test-Upstream $item)"
-Copy-Item (Join-Path "$BridgeSource.bak-channel-test" 'LICENSE') $BridgeSource
-Remove-Item -Recurse "$BridgeSource.bak-channel-test"
+Copy-Item -LiteralPath (Join-Path "$BridgeSource.bak-channel-test" 'LICENSE') $BridgeSource
+Remove-Item -Recurse -LiteralPath "$BridgeSource.bak-channel-test"
 # What was there still works, and stays when the new one never gets into its place.
-Set-Content (Join-Path $BridgeSource 'plugins\multi-agent-bridge\added.mjs') 'x'; $isStuck=$true
-"stuck: $(Try-Save) / $(Test-Path (Join-Path $BridgeSource 'plugins\multi-agent-bridge\added.mjs'))"
+Set-Content -LiteralPath (Join-Path $BridgeSource 'plugins\multi-agent-bridge\added.mjs') 'x'; $isStuck=$true
+"stuck: $(Try-Save) / $(Test-Path -LiteralPath (Join-Path $BridgeSource 'plugins\multi-agent-bridge\added.mjs'))"
 `, {
     PATH: `${gitFolder};${windows}\\System32`, GIT_CONFIG_GLOBAL: "NUL", GIT_CONFIG_COUNT: "3", // The last one is what a newer Git does by itself.
     GIT_CONFIG_KEY_0: `url.${base}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/", GIT_CONFIG_KEY_1: "safe.directory", GIT_CONFIG_VALUE_1: "*",
@@ -990,7 +993,7 @@ foreach($name in '${Object.keys(cases).join("','")}'){
   $first=Test-Rules
   # Also when something asks for the step although the check did not, and more than once.
   $said=''
-  foreach($again in 1..2){ try{ $said+=Repair-Channel @('rules') *>&1 | Out-String }catch{ $said+=$_.Exception.Message } }
+  foreach($again in 1..2){ try{ $said+=Repair-Channel @('rules') *>&1 | Out-String -Width 2000 }catch{ $said+=$_.Exception.Message } }
   $last=Test-Rules
   "$name $($first.Id) $($first.State) $($last.Id) $($last.State)|$($last.Detail)|$($said -replace '\s+',' ')"
 }

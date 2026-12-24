@@ -9,6 +9,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+# 测试把模拟的用户文件夹建在这里面。Windows 的用户名不能带方括号，脚本没有照顾这种用户文件夹。
+if ($root -match '[\[\]]') { throw '项目文件夹的路径里有方括号，测试在这里会误报。安装和使用不受影响。把项目另外复制一份到没有方括号的位置，再跑测试。' }
 
 function Find-Newest([string[]]$Places) {
   $Places | ForEach-Object { Get-ChildItem -Path $_ -File -ErrorAction SilentlyContinue } |

@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process";
 const cli=process.env.REVIEW_TEST_CLI;
 const stock=resolve("pinned/codex-plugin-cc-1.0.6/plugins/codex");
 const source=join(stock,"scripts/lib/codex.mjs");
+mkdirSync("work/tmp",{recursive:true});
 const temp=()=>mkdtempSync(resolve("work/tmp","section-"));
 const moduleAt=target=>import(pathToFileURL(target).href);
 const provider="review_local_fixture";
