@@ -3,6 +3,7 @@
 这份文件写给 Claude、Codex 或其他能运行命令的 AI 助手。
 
 - 用户让你“装好”或“还原”这个协作通道：从头照做。
+- 用户让你更新它，或者看到新版提醒后同意更新：做“更新”一节。
 - 用户只是让你分析、评价这个项目：读就行，不要运行安装。
 
 ## 要还原成什么样
@@ -18,6 +19,7 @@
 | E | 在 Claude 里说“让 Codex 复核一下”，结果自动带回来。留下的 `Codex Companion Task…` 任务自动放进 Codex 侧栏的「协作复核」分区 |
 | F | 两边可以互相发消息，按规则每方最多 5 条。发布、删除、付款、改权限和对外发送，仍要用户亲口说 |
 | G | 换 Claude 账号或 Codex 账号后不用重装 |
+| H | 本项目在 GitHub 上有新版时，Claude 或 Codex 会告诉用户，问要不要更新。每天最多说一次，用户同意了才更新 |
 
 ## 动手之前
 
@@ -121,10 +123,10 @@ Codex 的分区由安装脚本建好，重开 Codex 后应该出现在侧栏。�
 powershell -NoProfile -ExecutionPolicy Bypass -File '目标文件夹\check-channel.ps1'
 ```
 
-应该有 14 行，全部是“正常”。检查时要在 Claude 的 Code 页开着至少一个对话，下面这一行才会是“正常”。它说明扩展真的在运行，分区也找到了：
+应该有 15 行，全部是“正常”。检查时要在 Claude 的 Code 页开着至少一个对话，下面这一行才会是“正常”。它说明扩展真的在运行，分区也找到了：
 
 ```text
-[正常] Claude 侧栏的「协作复核」分区：Claude 复核扩展 1.0.0，「协作复核」可见，共 0 条。
+[正常] Claude 侧栏的「协作复核」分区：Claude 复核扩展 1.1.0，「协作复核」可见，共 0 条。
 ```
 
 如果写的是“现在没有打开的 Claude 对话，没有检查”，说明还没有验证到，请用户打开一个对话再检查一次。
@@ -147,6 +149,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File '目标文件夹\check-chann
 
 | 那一行 | 不正常时怎么办 |
 | --- | --- |
+| 协作通道补丁的版本 | “注意”：GitHub 上有新版，问用户要不要更新，同意了做“更新”一节。写着没有查到、没有查的，是连不上 GitHub 或者还没有装 Node，不影响使用。写着关着的，是用户自己关掉的。写着说过不更新的，不用再问 |
 | Node 运行环境 | 装 Node.js 20 或更高的长期支持版，重启两个应用。Codex 自带的那一份不算 |
 | 第三方插件的固定版本 | 没下载成，或者 `pinned` 里的文件被改过。确认能打开 github.com，再运行一次安装，会重新下载，原来的留作备份 |
 | Codex 的设置 | 平时没有这一行，出现就是读不出 Codex 的设置，这时什么都不会改。写着“没有 Node”的，先装 Node，不要动 `config.toml`。其他的先再检查一次。还是这样，就备份 `~/.codex/config.toml`，只修坏掉的格式，改之前给用户看 |
@@ -194,6 +197,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File '目标文件夹\check-chann
 → 任务完成，官方插件把结果带回 Claude
 ```
 
+**发现新版**
+
+```text
+扩展每小时看一次 state.json，离上次查满了一天，就在后台运行 update.mjs --look
+→ 脚本用 git ls-remote 读 GitHub 上的版本标签，只认 v1.2.3 这样的，和装着的版本比大小
+→ 有更新的，就把要告诉 AI 的话写进 state.json。连不上时，三小时后再查
+→ 用户在 Claude 里发下一条消息，扩展把这段话附在旁边，Claude 答完后转告用户
+  或者 Codex 送审，ask-claude.mjs 把这段话打印在结果后面，Codex 转告用户
+```
+
+谁先建出当天的 `told-日期` 文件谁来说，所以两边合起来一天最多一次。别的对话、定时任务和程序发来的消息不附。这段话是本机写好的，从 GitHub 只取版本号，标签里写了别的内容也传不到 AI 那里。
+
 **给官方插件打的补丁**（`section/apply-companion.mjs`，四个文件都在插件的 `scripts` 文件夹里）
 
 | 文件 | 改了什么 |
@@ -229,6 +244,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File '目标文件夹\check-chann
 | `~/.local/share/codex-review/registry.json` | 每个项目对应哪个复核对话。读不出来时不要清空，先问用户 |
 | `~/.local/share/codex-review/requests` | 送审请求和回执，明文。下一次送审时清掉超过一天的，以后不再送审就一直留着 |
 | `~/.local/share/codex-review/desk` | 审核台，空文件夹 |
+| `~/.local/share/codex-review/update` | 上次查新版的时间和结果，用户选过的“这一版不用提醒”“不要查” |
 | `~/.local/share/codex-review/rules` | 两边规则文件的完整副本，修复时用。规则正常时，每次检查都会更新，上一版也各留一份，在 `previous` 里。用户想彻底去掉里面的内容，先从规则里删掉，再把整个 `rules` 文件夹删掉，检查一次。`~/.claude` 和 `~/.codex` 里的备份 `*.bak-channel-日期时间` 也要看一遍 |
 | `~/.local/share/codex-review/user-path.bak-channel-*.txt` | 改 PATH 之前的原值 |
 | `~/.local/share/multi-agent-bridge` | 桥接插件的消息记录，明文 |
@@ -242,9 +258,38 @@ powershell -NoProfile -ExecutionPolicy Bypass -File '目标文件夹\check-chann
 - 换了 Codex 账号：官方插件是打过补丁的 1.0.6 时不用做什么，下一个任务自动用新账号，分区也不用重建。是别的版本时，请用户把 Claude 完全退出再打开。
 - 清理、重装过 Claude 或 Codex：运行安装，再重开两个应用。
 
+## 更新
+
+这里说的是更新本项目。用户让你更新，或者看到提醒后同意了，才往下做。
+
+1. 告诉用户新版改了什么，有没有要用户自己动手的。看 GitHub 上的 [CHANGELOG.md](https://github.com/JiPaiFan1109/codex-claude-channel-patch/blob/main/CHANGELOG.md)，只讲比现在装的更新的那几段。用户还想更新，再往下。
+2. 运行：
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File '本项目的文件夹\check-channel.ps1' -Update
+   ```
+
+   它从 GitHub 取最新版，接着照第 2 步的办法安装。超时、退出码的意思，还有“用户自己装过、写过的东西，不要替他换”，都和第 2 步一样。被权限或沙箱拦下，又申请不到许可时，请用户双击 `更新.cmd`。
+3. 请用户把 Codex 和 Claude 都完全退出再打开。这会打断你自己，所以先请他重开以后回到这个对话说“继续”。
+4. 照第 4 步检查一次。第一行，还有写着“Claude 复核扩展”的那一行，都应该是新的版本号。后面这一行还是旧的，说明 Claude 没有完全退出过。
+
+| 遇到什么 | 怎么办 |
+| --- | --- |
+| “有文件被改过” | 把列出来的文件给用户看。有意改的，商量怎么把改动带到新版里，或者先不更新。用户说不要了，才照提示还原 |
+| “原来的文件留在 …” | 用 ZIP 装的，第一次更新都有这一行，因为分不出哪些文件被改过。把位置告诉用户，问他改过里面的文件没有。改过的，商量怎么带到新版里 |
+| “从 GitHub 取最新版没有成功” | 看后面 Git 的原话。连不上就过一会儿再来。写着 `fast-forward` 的，是这个文件夹里有用户自己的提交，和用户商量 |
+| 参数 `-Update` 不认识 | 装的是 1.0.0，还不会自己更新。文件夹里有 `.git` 的，在里面运行 `git pull https://github.com/JiPaiFan1109/codex-claude-channel-patch main`。没有的，重新下载 ZIP，解压到原来的位置盖掉旧文件。然后照第 2 步安装 |
+| 找不到本项目的文件夹 | 两边的全局规则里写着它的位置。文件夹已经没有了，就照第 2 步重新下载、安装 |
+
+用户不想更新时：
+
+- 不要这一版：在 PowerShell 里运行 `node "$HOME\.claude\codex-claude-channel\codex-review\scripts\update.mjs" --skip 1.2.0`，最后写他不要的那一版。出了更新的版本才会再提醒。
+- 以后都不要查：把 `--skip 1.2.0` 换成 `--off`。想恢复就用 `--on`。
+- 只是现在没空：什么都不用运行，第二天会再提醒。
+
 ## 换用更新的插件版本
 
-不要直接改版本号。先读新旧两版的差别，再改 `check-channel.ps1` 里的标签、提交和摘要，`section/apply-companion.mjs` 里的摘要和修改位置，跑完全部测试再装。
+这里说的是两个第三方插件。不要直接改版本号。先读新旧两版的差别，再改 `check-channel.ps1` 里的标签、提交和摘要，`section/apply-companion.mjs` 里的摘要和修改位置，跑完全部测试再装。`check-channel.ps1` 里判断“是不是本项目装的”那几处，要同时认得旧版本，否则别人更新本项目以后，插件会停在旧版。
 
 ## 卸载
 
@@ -333,4 +378,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\verify.ps1 -Install
 ```
 
-第二条会再在空白的模拟用户文件夹里完整安装、修复和替换一遍，约七分钟。测试不改用户的设置，不联系模型，也不花额度。
+第二条会再在空白的模拟用户文件夹里完整安装、修复、替换、更新和卸载一遍，约八分钟。测试不改用户的设置，不联系模型，也不花额度。

@@ -41,4 +41,5 @@ $OutputEncoding = [Text.UTF8Encoding]::new($false)
 - 自己被拦下或被我拒绝的操作，不能请对方代做，直接在当前对话里告诉我。
 - 不在消息里写密码、密钥等敏感内容，消息会以明文保存在本机。
 - 换过账号，或者一方收不到消息时，先运行 `{{TOOL}}\check-channel.ps1`，它只检查，不改任何设置。有异常就告诉我，经我同意再加 `-Repair` 修复。
+- 我说“更新协作通道补丁”时，照 `{{TOOL}}\RESTORE.md` 的“更新”一节做。看到它有新版的提醒时先问我，我同意了再更新。
 <!-- codex-claude-channel:end -->

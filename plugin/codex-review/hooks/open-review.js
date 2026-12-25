@@ -2,6 +2,10 @@
 // only this Windows user can write. Every running desktop conversation loads this module;
 // the first to claim a request opens the project's review conversation, or hands the
 // message to the one it already has. The claiming conversation itself is left alone.
+//
+// It also sees to it that the user hears of a newer version of this project, see newsFor.
+import { VERSION, claimOf, isStale, newsIn } from "../scripts/update-state.mjs";
+
 const POLL_MS = 1_500;
 const YIELD_MS = 4_000; // a conversation in auto mode goes first: its review needs no clicks
 const STALE_MS = 90_000; // ask-claude.mjs has withdrawn an unclaimed request by then
@@ -14,7 +18,6 @@ const REQUEST = /^(([0-9a-f-]{36})\.\d(?:\.section[234]?)?)\.request\.json$/;
 const SESSIONS = "mcp__ccd_session_mgmt__";
 const SIDEBAR = "mcp__ccd_sidebar__";
 const SECTION = "协作复核";
-const VERSION = "1.0.0";
 const LOCAL_ID = /\blocal_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/ig;
 
 async function call($, tool, args) {
@@ -370,18 +373,51 @@ async function poll($, state) {
   }
 }
 
+async function updateState($, home) {
+  try { return JSON.parse(await $.fs.read(`${home}/update/state.json`)) ?? {}; } catch { return {}; }
+}
+
+// GitHub is asked once a day, by a script and beside everything else here.
+async function lookForUpdate($, state) {
+  const now = await $.clock.now();
+  if (now < state.nextLook) return;
+  state.nextLook = now + HOUR_MS;
+  if (!isStale(await updateState($, state.home), now)) return;
+  await $.process.run(["node", `${$.plugin.root}/scripts/update.mjs`, "--look"], { timeoutMs: 60_000 });
+}
+
+// The first conversation the user writes in that day gets the news, next to what the user wrote.
+async function newsFor($, home, expired) {
+  const text = newsIn(await updateState($, home));
+  if (!text || expired()) return "";
+  const turn = `${home}/update/${claimOf(await $.clock.now())}`, claim = await $.fs.write(turn, "{}", { ifVersion: 0 });
+  if (claim?.isSet && expired()) await $.fs.remove(turn); // Too late for this message, so the next one gets it.
+  return claim?.isSet ? text : "";
+}
+
+// Typed on this computer or sent from a phone. Nobody may be reading along where a program writes,
+// as in the reviews opened here. A command takes no words beside it.
+function isFromUser(event) {
+  return ["composer", "bridge"].includes(event.origin?.kind) && !event.command && !event.isMeta;
+}
+
 export function register(on) {
-  const state = { home: "", timer: null, isPolling: false, failed: new Set() };
+  const state = { home: "", timer: null, isPolling: false, failed: new Set(), nextLook: 0 };
   on("session.start", async ($, event, next) => {
     const result = await next(event);
     const profile = await $.env.get("USERPROFILE");
     if (state.timer || !profile || await $.env.get("CLAUDE_CODE_ENTRYPOINT") !== "claude-desktop") return result;
     state.home = `${profile}/.local/share/codex-review`;
     state.timer = $.clock.every(POLL_MS, async () => {
+      void lookForUpdate($, state).catch(() => { /* It looks again in an hour. */ });
       if (state.isPolling) return;
       state.isPolling = true;
       try { await poll($, state); } catch { /* The next poll tries again. */ } finally { state.isPolling = false; }
     });
     return result;
+  });
+  on("prompt.submit", async ($, event, next) => {
+    const news = state.home && isFromUser(event) ? await optional($, expired => newsFor($, state.home, expired), "", 1_000) : "";
+    return next(news ? { ...event, context: [...(event.context ?? []), news] } : event);
   });
 }

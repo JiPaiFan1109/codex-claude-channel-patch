@@ -14,6 +14,8 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { claimOf, isStale, newsIn } from "./update-state.mjs";
+import { look, readState } from "./update.mjs";
 
 export const TIMES = Object.freeze({
   look: 250,
@@ -31,7 +33,8 @@ const REGISTRY_ERROR = "Claude 的复核项目登记表无法读取，已保留�
 const BACKGROUND = "用户同时使用 Claude 和 Codex，装了一个小扩展：在 Codex 里说“审核”“复核”或“交给 Claude”时，自动在 Claude 里打开这个对话做独立复核。复核只读，结论发回 Codex 的那个聊天。双方的分工和权限写在全局规则“Claude 与 Codex 协作”一节。写给用户的总结要简短，用中文大白话，不要求用户看得懂代码。";
 
 export function openLink(link) {
-  spawn("rundll32.exe", ["url.dll,FileProtocolHandler", link], { detached: true, stdio: "ignore" }).unref();
+  // Not from the folder of the project, where another rundll32.exe may be lying.
+  spawn("rundll32.exe", ["url.dll,FileProtocolHandler", link], { cwd: homedir(), detached: true, stdio: "ignore" }).unref();
 }
 
 export function isTrusted(folder, home) {
@@ -196,6 +199,12 @@ export function report({ status, title, reason, isAuto, section, registryWarning
   return [NEEDS_USER, `没能自动开始（${why}）。Claude 窗口里已经填好了一条消息，请用户到 Claude 按一次回车，审核就会开始。`];
 }
 
+// Codex passes on what this script prints, so the user hears of a newer version there as well.
+export function newsFor(folder, now = Date.now()) {
+  const text = newsIn(readState(folder));
+  return text && claim(join(folder, claimOf(now))) ? text : "";
+}
+
 function readMessage(path) {
   const bytes = readFileSync(path ?? 0);
   let text;
@@ -251,6 +260,9 @@ async function main() {
   mkdirSync(desk, { recursive: true });
   const isAtDesk = !isTrusted(folder, home);
   const cwd = isAtDesk ? desk : folder;
+  // The extension asks GitHub every day. Only when it did not, this does, beside the request.
+  const update = join(own, "update");
+  const asked = isStale(readState(update), Date.now()) && look(update, { ms: 6_000 }).catch(() => {});
   const result = await ask(
     { folder, cwd, title: titleOf(folder), text, background: BACKGROUND, isNew: values.new === true, useSection: true },
     { folder: requests, launch: openLink }
@@ -263,6 +275,9 @@ async function main() {
     openLink(draft.link);
   }
   console.log(message);
+  await asked;
+  const news = newsFor(update);
+  if (news) console.log(`\n${news}`);
   return code;
 }
 

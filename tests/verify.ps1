@@ -4,7 +4,7 @@
 param(
   # 真正的 codex.exe。不写就用 Codex 桌面版自带的最新一份。
   [string]$CodexCli,
-  # 再在空白的用户文件夹里完整安装、修复和替换一遍。约七分钟，需要联网。
+  # 再在空白的用户文件夹里完整安装、修复、替换、更新和卸载一遍。约八分钟，需要联网。
   [switch]$Install
 )
 $ErrorActionPreference = 'Stop'
@@ -28,12 +28,13 @@ if ($LASTEXITCODE) { throw '第三方插件的固定版本没有下载好。' }
 
 $tmp = Join-Path $root 'work\tmp'
 $null = New-Item -ItemType Directory -Path $tmp -Force
-$saved = $env:TEMP, $env:TMP, $env:REVIEW_TEST_CLI, $env:REVIEW_TEST_INSTALL
+$saved = $env:TEMP, $env:TMP, $env:REVIEW_TEST_CLI, $env:REVIEW_TEST_CLAUDE, $env:REVIEW_TEST_INSTALL
 $failed = @()
 Push-Location -LiteralPath $root
 try {
   $env:TEMP = $env:TMP = $tmp
   $env:REVIEW_TEST_CLI = $CodexCli
+  $env:REVIEW_TEST_CLAUDE = $claude
   $env:REVIEW_TEST_INSTALL = if ($Install) { $claude } else { '' }
   $files = @('plugin\codex-review\scripts\ask-claude.test.mjs') + @(Get-ChildItem -Path 'tests\*.test.mjs' | Sort-Object Name | ForEach-Object { "tests\$($_.Name)" })
   foreach ($file in $files) {
@@ -47,7 +48,7 @@ try {
     if ($LASTEXITCODE) { $failed += "claude plugin $action" }
   }
 } finally {
-  $env:TEMP, $env:TMP, $env:REVIEW_TEST_CLI, $env:REVIEW_TEST_INSTALL = $saved
+  $env:TEMP, $env:TMP, $env:REVIEW_TEST_CLI, $env:REVIEW_TEST_CLAUDE, $env:REVIEW_TEST_INSTALL = $saved
   Pop-Location
 }
 if ($failed) { Write-Host "没有通过：$($failed -join '、')" -ForegroundColor Red; exit 1 }

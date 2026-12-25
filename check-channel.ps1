@@ -1,12 +1,14 @@
 ﻿# 检查 Claude 与 Codex 之间的协作通道。加 -Repair 就安装或修复，可以重复运行。
 # 只检查时不改任何设置，只在两边规则都正常时把规则文件备份一份。安装和修复前会先备份要改的设置文件。
-# 平时双击同一文件夹里的“检查通道.cmd”或“安装或修复.cmd”即可。
+# 平时双击同一文件夹里的“检查通道.cmd”“安装或修复.cmd”或“更新.cmd”即可。
 [CmdletBinding()]
 param(
   [switch]$Repair,
   # 和 -Repair 一起用：把你原来装的别的版本或来源的插件，换成本项目核对过的固定版。
   # 检查结果里写着可以这样换的才会换，插件的数据文件夹会留下。
   [switch]$Replace,
+  # 先把这个文件夹更新到 GitHub 上的最新版，再安装或修复。
+  [switch]$Update,
   # 只把两个第三方插件的固定版本下载到 pinned 文件夹，不改任何设置。
   [switch]$DownloadOnly
 )
@@ -34,6 +36,7 @@ $Upstream = @(
   @{ Folder = $OfficialSource; Repo = 'openai/codex-plugin-cc'; Tag = 'v1.0.6'; Commit = 'db52e28f4d9ded852ab3942cea316258ae4ef346'
     From = 'plugins\codex'; Plugin = 'plugins\codex'; Digest = 'cb3a05de135aa4be0c8b6f244bb86cb2266fe2b321f15d1332a53143f9f02cba' }
 )
+$Repository = 'https://github.com/JiPaiFan1109/codex-claude-channel-patch.git'
 $OpenerSource = Join-Path $Here 'plugin'
 $Adapter = Join-Path $Here 'section\apply-companion.mjs'
 $Sidebar = Join-Path $Here 'section\check-codex.mjs'
@@ -79,7 +82,7 @@ $ClaudePlugins = @{
     From = $BridgeSource; Folder = 'plugins\multi-agent-bridge'; Stock = $BridgePlugin }
   'claude-official' = @{ Name = 'Claude 里的 Codex 官方插件'; Key = $Official; Version = '1.0.6'; Needed = 'scripts\codex-companion.mjs'
     From = 'openai/codex-plugin-cc#v1.0.6'; Folder = ''; Stock = '' }
-  'opener' = @{ Name = '说“审核”自动开 Claude 对话'; Key = $Opener; Version = '1.0.0'; Needed = 'scripts\ask-claude.mjs'
+  'opener' = @{ Name = '说“审核”自动开 Claude 对话'; Key = $Opener; Version = '1.1.0'; Needed = 'scripts\ask-claude.mjs'
     From = $LocalPlugins; Folder = 'codex-review'; Stock = (Join-Path $OpenerSource 'codex-review') }
 }
 
@@ -580,6 +583,15 @@ function Get-CodexShared($Settings) {
   Get-Keys (Get-Value $Settings 'plugins') | Where-Object { $_ -like '*@keeveeg' -and $_ -cne $Bridge }
 }
 
+# Whether GitHub has a newer version. Not knowing it is no fault: everything here works without.
+function Test-Version([string]$Node) {
+  $name = '协作通道补丁的版本'
+  $seen = if ($Node) { Invoke-Program $Node @((Join-Path $OpenerSource 'codex-review\scripts\update.mjs')) 30 }
+  if ($seen.Code -eq 4) { return New-Result 'version' $name '注意' $seen.Text '双击“更新.cmd”，或者对 Claude 或 Codex 说：“更新协作通道补丁。”' }
+  if ($seen.Code -eq 0 -and $seen.Text) { return New-Result 'version' $name '正常' $seen.Text }
+  return New-Result 'version' $name '正常' "$($ClaudePlugins['opener'].Version)。没有查 GitHub 上有没有更新的"
+}
+
 # Whether the extension runs in an open conversation and finds its section in Claude's sidebar.
 function Test-ClaudeSection([string]$Node) {
   $name = 'Claude 侧栏的「协作复核」分区'
@@ -690,6 +702,10 @@ function Test-Rules {
 
 function Test-Channel {
   $node = Get-Program 'node'
+  # GitHub is asked once, also when this runs again after a repair.
+  if (!$script:Newest) { $script:Newest = Test-Version $node }
+  $script:Newest
+
   $version = if ($node) { (Invoke-Program $node @('--version') 20).Text } else { '' }
   if ($version -match '^v(\d+)\.' -and [int]$Matches[1] -ge 20) { New-Result 'node' 'Node 运行环境' '正常' $version }
   else { New-Result 'node' 'Node 运行环境' '异常' $(if ($version) { "版本太旧：$version" } else { '找不到 node' }) '安装 Node.js 20 或更高的长期支持版（https://nodejs.org），再重启 Claude 和 Codex。Codex 自带的那一份不算，Claude 用不到它。' }
@@ -808,6 +824,46 @@ function Save-AllUpstream {
     Write-Host "  下载 $($item.Repo) $($item.Tag)…" -ForegroundColor Cyan
     Save-Upstream $item
   }
+}
+
+# Brings this folder to the newest version. One that came as a ZIP becomes a clone by it. Git can tell
+# what the user changed in a clone, and that is never overwritten. In a ZIP nobody can, so the old files are kept.
+function Update-Folder {
+  $git = Get-Program 'git'
+  if (!$git) { throw '找不到 Git，请从 https://git-scm.com 安装。Codex 自带的那一份不算' }
+  $env:GIT_TERMINAL_PROMPT = '0'; $env:GCM_INTERACTIVE = 'never' # What is fetched here is public, so nobody has to log in.
+  # Many VPN programs set only the proxy of Windows, and Git does not look there.
+  if (!$env:HTTPS_PROXY -and !$env:ALL_PROXY) {
+    $proxy = [Net.WebRequest]::GetSystemWebProxy().GetProxy('https://github.com')
+    if ($proxy -and $proxy.Host -ne 'github.com') { $env:HTTPS_PROXY = $proxy.AbsoluteUri.TrimEnd('/') }
+  }
+  $manifest = Join-Path $OpenerSource 'codex-review\.claude-plugin\plugin.json'
+  $before = Get-Value (Read-Json $manifest) 'version'
+  $failure = '从 GitHub 取最新版没有成功。网络不通的话，过一会儿再来一次。Git 说的是'
+  if (Test-Path -LiteralPath (Join-Path $Here '.git')) {
+    # Git doubts a folder that another account of Windows made, so it is told that this one is meant.
+    $own = '-c', "safe.directory=$($Here.Replace('\', '/'))", '-c', 'core.quotepath=false', '-c', 'core.safecrlf=false'
+    $changed = Invoke-Program $git ($own + @('diff', '--name-only', '--diff-filter=a', 'HEAD')) 60
+    if ($changed.Code -ne 0) { throw "Git 读不了这个文件夹：$($changed.Text)" }
+    $place = $Here.Replace('\', '/').Replace("'", "''")
+    if ($changed.Text) { throw "这个文件夹里有文件被改过，更新会盖掉它们，所以没有动：$($changed.Text -split '\r?\n' -join '、')。不要这些改动的话，运行 git -c safe.directory='$place' -C '$place' checkout HEAD -- . 还原，再来一次" }
+    # Named in full, this works wherever the folder was cloned from and whichever version is checked out.
+    $result = Invoke-Online $git ($own + @('pull', '--quiet', '--ff-only', $Repository, 'main')) 300
+    if ($result.Code -ne 0) { throw "${failure}：$($result.Text)" }
+  } else {
+    $new = Join-Path $Pinned "update-$Stamp"; $old = Join-Path $Pinned "before-update-$Stamp"
+    try {
+      $result = Invoke-Online $git @('-c', 'core.longpaths=true', 'clone', '--quiet', $Repository, $new) 300 $new
+      if ($result.Code -ne 0) { throw "${failure}：$($result.Text)" }
+      $null = New-Item -ItemType Directory -Path $old -Force
+      Get-ChildItem -LiteralPath $Here -Force | Where-Object Name -notin 'pinned', 'work' | Copy-Item -Destination $old -Recurse -Force
+      # The records of Git come last: without them, a copy that was cut off is simply made again.
+      Get-ChildItem -LiteralPath $new -Force | Sort-Object { $_.Name -eq '.git' } | Copy-Item -Destination $Here -Recurse -Force
+    } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue } }
+    Write-Host "  原来的文件留在 $old" -ForegroundColor Cyan
+  }
+  $after = Get-Value (Read-Json $manifest) 'version'
+  Write-Host $(if ($after -ceq $before) { "已经是最新的 $after。接着看装得对不对。" } else { "从 $before 更新到了 $after，接着安装。" }) -ForegroundColor Green
 }
 
 # Upstream's own Codex catalogue follows its main branch, so Codex would fetch new code by
@@ -1037,6 +1093,13 @@ foreach ($item in @('CLAUDE_CONFIG_DIR', $ClaudeHome), @('CLAUDE_CODE_PLUGIN_CAC
   }
 }
 
+if ($Update) {
+  Write-Host '从 GitHub 取协作通道补丁的最新版…' -ForegroundColor White
+  try { Update-Folder } catch { Write-Host "没有更新。$($_.Exception.GetBaseException().Message)。" -ForegroundColor Red; exit 1 }
+  # What was just fetched does the rest. This here is still the old version.
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here 'check-channel.ps1') -Repair
+  exit $LASTEXITCODE
+}
 if ($DownloadOnly) {
   try {
     if (!(Get-Program 'git')) { throw '找不到 Git：https://git-scm.com' }
@@ -1090,10 +1153,14 @@ if ($broken -or $failure) {
 }
 if ($isRepaired) {
   Write-Host '装好了。接下来：' -ForegroundColor Green
-  Write-Host '  1. 把 Codex 和 Claude 都完全退出再打开，只关窗口不算。'
-  Write-Host ('  2. 在 Claude 的 Code 页新开一个对话，文件夹选 {0}，弹出提示时点“信任”。' -f $Desk)
-  Write-Host '  3. 在这个对话里说：“在侧栏建一个名叫 协作复核 的分区”。已经有了就不用。'
-  Write-Host '  4. 双击“检查通道.cmd”，都正常后就可以在 Codex 里说“审核”。'
+  $steps = @(
+    '把 Codex 和 Claude 都完全退出再打开，只关窗口不算。'
+    # Who updates has done these two long ago.
+    if ($results | Where-Object { $_.Id -eq 'desk' -and $_.State -ne '正常' }) { '在 Claude 的 Code 页新开一个对话，文件夹选 {0}，弹出提示时点“信任”。' -f $Desk }
+    if (!($results | Where-Object { $_.Id -eq 'claude-section' -and $_.State -eq '正常' })) { '在 Claude 的 Code 页打开一个对话，说：“在侧栏建一个名叫 协作复核 的分区”。已经有了就不用。' }
+    '双击“检查通道.cmd”，都正常后就可以在 Codex 里说“审核”。'
+  )
+  for ($n = 0; $n -lt $steps.Count; $n++) { Write-Host "  $($n + 1). $($steps[$n])" }
   exit 0
 }
 $notes = @($results | Where-Object State -eq '注意').Count

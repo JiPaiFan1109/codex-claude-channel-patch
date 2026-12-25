@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { VERSION } from "../plugin/codex-review/scripts/update-state.mjs";
 
 const cli = process.env.REVIEW_TEST_CLI, claudeCli = process.env.REVIEW_TEST_INSTALL, windows = process.env.SystemRoot;
 const skip = !claudeCli && "set REVIEW_TEST_INSTALL to the path of claude.exe to run it";
@@ -35,6 +36,11 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   execFileSync(join(windows, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"), ["-nologo", `-out:${join(bundled, "codex.exe")}`, join(run, "stand-in.cs")]);
   mkdirSync(join(home, ".claude")); mkdirSync(join(home, ".codex"));
   writeFileSync(join(home, ".claude/CLAUDE.md"), "# 我原来的规则\n");
+  // What stands for this project on GitHub, where nothing newer is out yet. The rest comes from GitHub itself.
+  const hub = join(run, "hub"), git = (...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args], { cwd: hub, env: { ...process.env, GIT_CONFIG_GLOBAL: "NUL" }, stdio: "ignore", windowsHide: true });
+  const publish = version => { git("add", "."); git("commit", "--quiet", "-m", version); git("tag", `v${version}`); };
+  copy(tool, hub); git("init", "--quiet", "--initial-branch=main"); publish(VERSION);
+  writeFileSync(join(home, ".gitconfig"), `[url "${hub.replaceAll("\\", "/")}"]\n\tinsteadOf = https://github.com/JiPaiFan1109/codex-claude-channel-patch.git\n`);
 
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:anthropic|claude|codex|openai|multi_agent)/i.test(name)));
   const path = Object.keys(env).find(name => name.toLowerCase() === "path");
@@ -64,7 +70,7 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   const first = runFrom(link, "-Repair"); rmdirSync(link);
   assert.equal(first.status, 0, first.stdout + first.stderr);
   const result = first.stdout.slice(first.stdout.indexOf("现在的结果"));
-  assert.equal(result.match(/\[正常\]/g)?.length, 12, result);
+  assert.equal(result.match(/\[正常\]/g)?.length, 13, result);
   assert.doesNotMatch(result, /\[异常\]/);
   // What only the user can do is left, and only that: no Claude window belongs to this profile.
   assert.deepEqual(result.match(/\[注意\].*/g).map(line => /：(.+)/.exec(line)[1]), ["现在没有打开的 Claude 对话，没有检查", "还没有被 Claude 信任，审核新项目时会停在提示上"], result);
@@ -153,6 +159,18 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   assert.doesNotMatch(mended.stdout.slice(mended.stdout.indexOf("现在的结果")), /\[异常\]/);
   assert.ok(read(join(home, ".codex/config.toml")).includes(join(moved, "pinned")) && !read(join(home, ".codex/config.toml")).includes(tool));
   for (const name of [".claude/CLAUDE.md", ".codex/AGENTS.md"]) assert.ok(read(join(home, name)).includes(join(moved, "check-channel.ps1")) && !read(join(home, name)).includes(tool), name);
+  assert.deepEqual(options(), { receivePeerMessages: false }); assert.deepEqual(notes.map(read), ["mine", "mine"]);
+
+  // A newer version comes out. The check says so, and the folder takes it, though it came without the records of Git.
+  for (const name of ["check-channel.ps1", "plugin/codex-review/.claude-plugin/plugin.json", "plugin/codex-review/scripts/update-state.mjs"]) writeFileSync(join(hub, name), read(join(hub, name)).replaceAll(VERSION, "9.9.9"));
+  publish("9.9.9");
+  assert.ok(runFrom(moved).stdout.includes(`[注意] 协作通道补丁的版本：这里是 ${VERSION}，GitHub 上已经有 9.9.9。`));
+  const rulesNow = [".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), updated = runFrom(moved, "-Update"), now = updated.stdout.slice(updated.stdout.indexOf("现在的结果"));
+  assert.equal(updated.status, 0, updated.stdout + updated.stderr);
+  assert.ok(updated.stdout.includes(`从 ${VERSION} 更新到了 9.9.9`), updated.stdout); assert.match(now, /\[正常\] 协作通道补丁的版本：9\.9\.9，是最新的。/); assert.doesNotMatch(now, /\[异常\]/);
+  assert.match(read(join(home, ".claude/codex-claude-channel/codex-review/scripts/update-state.mjs")), /VERSION = "9\.9\.9"/);
+  assert.equal(JSON.parse(read(join(home, ".claude/plugins/installed_plugins.json"))).plugins["codex-review@codex-claude-channel"][0].version, "9.9.9");
+  assert.ok(existsSync(join(moved, ".git"))); assert.deepEqual([".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), rulesNow);
   assert.deepEqual(options(), { receivePeerMessages: false }); assert.deepEqual(notes.map(read), ["mine", "mine"]);
 
   // The commands in RESTORE.md take it all out again, and nothing else.

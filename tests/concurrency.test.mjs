@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {setImmediate as next} from "node:timers/promises";
-const js=readFileSync("plugin/codex-review/hooks/open-review.js");
-const {register}=await import("data:text/javascript;base64,"+js.toString("base64"));
+// Older Node versions take a .js file for CommonJS, so this one comes in as text, which cannot find what is beside it.
+const js=readFileSync("plugin/codex-review/hooks/open-review.js","utf8").replace("../scripts/",new URL("../plugin/codex-review/scripts/",import.meta.url).href);
+const {register}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
 const OLD="local_"+randomUUID();
 
 // Two real copies of the hook, a shared simulated disk, independent desktop timers.
@@ -69,7 +70,7 @@ function group({ initial={}, starts, send, lookup, conflict=0, badRead=0, stat, 
         throw Error("unexpected "+name);
       }}
     };
-    register((event,fn)=>{assert.equal(event,"session.start");config.start=fn});
+    register((event,fn)=>{if(event==="session.start")config.start=fn});
     await config.start($,{},async()=>({}));
     return {tick:()=>config.tick(),answer:()=>JSON.parse(state.get(ticket+".result.json")??"null")};
   }

@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { VERSION, claimOf } from '../scripts/update-state.mjs'
 
 const HOME = 'C:\\Users\\someone\\.local\\share\\codex-review'
 const at = (name: string) => `${HOME}\\${name.replaceAll('/', '\\')}` // the engine hands hooks such paths
@@ -14,7 +15,7 @@ const REVIEW = {
 }
 
 // Stands for the engine: files in memory, the desktop app's session tools, a clock.
-const world = async ($: any, on: any, { mode = 'auto', files = {}, tools = {}, entrypoint = 'claude-desktop', rival = false }: any = {}) => {
+const world = async ($: any, on: any, { mode = 'auto', files = {}, tools = {}, entrypoint = 'claude-desktop', rival = false, stuck = '', update = () => {} }: any = {}) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   const disk = new Map<string, { text: string, at: number }>()
   const versions = new Map<string, number>()
@@ -24,6 +25,8 @@ const world = async ($: any, on: any, { mode = 'auto', files = {}, tools = {}, e
   }
   const calls: any[] = []
   const submitted: string[] = []
+  const prompts: any[] = []
+  const runs: string[][] = []
   let filed = false
   mock.env(on, { USERPROFILE: 'C:\\Users\\someone', CLAUDE_CODE_ENTRYPOINT: entrypoint })
   for (const [name, value] of Object.entries(files)) put(at(name), value)
@@ -34,7 +37,9 @@ const world = async ($: any, on: any, { mode = 'auto', files = {}, tools = {}, e
       name: path.slice(e.path.length + 1), kind: 'file', size: file.text.length, mtimeMs: file.at, isLink: false,
     })),
   }))
-  on('fs.read', (_: any, e: any) => ({ value: disk.get(e.path)?.text ?? missing(e.path) }))
+  let release = () => {}
+  const slow = (path: string, answer: any) => stuck && path.startsWith(at(stuck)) ? new Promise(done => { release = () => { stuck = ''; done(answer) } }) : answer
+  on('fs.read', (_: any, e: any) => slow(e.path, { value: disk.get(e.path)?.text ?? missing(e.path) }))
   on('fs.stat', (_:any,e:any)=>({value:{version:versions.get(e.path)??missing(e.path),kind:'file',isLink:false,size:10,mtimeMs:clock.now()}}))
   on('fs.write', (_: any, e: any) => {
     // A rival conversation creates the same file between this one's look and its write.
@@ -42,10 +47,12 @@ const world = async ($: any, on: any, { mode = 'auto', files = {}, tools = {}, e
     if (e.ifVersion !== undefined && (rival || v !== e.ifVersion)) return { value: { isSet: false, version: v } }
     versions.set(e.path,v+1)
     disk.set(e.path, { text: e.text, at: clock.now() })
-    return { value: e.ifVersion !== undefined ? { isSet: true, version: v+1 } : undefined }
+    return slow(e.path, { value: e.ifVersion !== undefined ? { isSet: true, version: v+1 } : undefined })
   })
+  on('fs.remove', (_: any, e: any) => { if (!disk.delete(e.path)) missing(e.path); versions.delete(e.path); return { value: undefined } })
   on('state.get', () => ({ value: { value: mode, version: 1 } }))
-  on('prompt.submit', (_: any, e: any) => { submitted.push(e.text); return tools.submit?.(e) ?? { text: e.text } })
+  on('process.run', async (_: any, e: any) => { runs.push([...e.argv]); await update(); return { value: { exitCode: 0, stdout: '', stderr: '' } } })
+  on('prompt.submit', (_: any, e: any) => { submitted.push(e.text); prompts.push(e); return tools.submit?.(e) ?? { text: e.text } })
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('tool.call', (_: any, e: any) => {
     calls.push(e)
@@ -63,7 +70,7 @@ const world = async ($: any, on: any, { mode = 'auto', files = {}, tools = {}, e
   await $.session.start({ cwd: '/', surface: null, isInteractive: false })
   const json = (name: string) => { const file = disk.get(at(name)); return file && JSON.parse(file.text) }
   return {
-    clock, calls, submitted, json, put,
+    clock, calls, submitted, prompts, runs, json, put, release: () => release(),
     ask: (request: unknown, { age = 0, attempt = 0 } = {}) => put(at(`requests/${ID}.${attempt}.request.json`), request, clock.now() - age),
     answer: (attempt = 0) => json(`requests/${ID}.${attempt}.result.json`),
     used: (name: string) => calls.filter(e => e.tool.endsWith(`__${name}`)),
@@ -297,7 +304,7 @@ test('a section health check reports visibility and count without opening a sess
   const it=await world($,on)
   it.ask({isPing:true,checkSection:true})
   await it.clock.advance(1800)
-  expect(it.answer()).toEqual({status:'ready',version:'1.0.0',section:'visible',count:2})
+  expect(it.answer()).toEqual({status:'ready',version:VERSION,section:'visible',count:2})
   expect(it.calls.map(c=>c.tool)).toEqual(['mcp__ccd_sidebar__list_sections'])
 })
 test('multiple session ids in a receipt cannot select another conversation',async ($,on)=>{
@@ -524,5 +531,84 @@ for (const [why,detail,status,action] of [
     expect(it.json('registry.json')).toEqual({projects:{keep:OLD},opened:[900000],opening:{}})
     expect(it.used('start_session').length).toBe(1)
     expect(it.used('move_sessions').length).toBe(0)
+  })
+}
+
+const NEWS = '【协作通道补丁有新版】……'
+const known = { looked: 1_000_000, latest: '9.0.0', from: VERSION, text: NEWS }
+const say = ($: any, text: string, more: any = {}) => $.prompt.submit({ text, origin: { kind: 'composer' }, ...more })
+
+test('what the user writes first carries the news of a newer version, and nothing else does', async ($, on) => {
+  const it = await world($, on, { files: { 'update/state.json': known } })
+  for (const other of [{ origin: { kind: 'sdk' } }, { origin: { kind: 'peer' } }, { origin: { kind: 'plugin', name: 'x' } }, { origin: undefined }, { command: { name: 'review', args: '' } }, { isMeta: true }]) await say($, '不是用户写的', other)
+  expect(it.prompts.map(e => e.context)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined])
+  await say($, '帮我看看', { context: ['原来就有的'] })
+  expect([it.prompts[6].text, it.prompts[6].context]).toEqual(['帮我看看', ['原来就有的', NEWS]])
+  await say($, '再来')
+  expect(it.prompts[7].context).toBe(undefined)
+})
+
+test('a message from the phone counts as the user\'s own', async ($, on) => {
+  const it = await world($, on, { files: { 'update/state.json': known } })
+  await say($, '在路上', { origin: { kind: 'bridge' } })
+  expect(it.prompts[0].context).toEqual([NEWS])
+})
+
+for (const [why, options] of Object.entries({
+  'another conversation or Codex has said it today': { files: { 'update/state.json': known, [`update/${claimOf(1_000_000)}`]: {} } },
+  'another conversation is quicker': { files: { 'update/state.json': known }, rival: true },
+  'the words are from before an update': { files: { 'update/state.json': { ...known, from: '0.9.0' } } },
+  'there is no newer version': { files: { 'update/state.json': { looked: 1_000_000, latest: VERSION } } },
+  'nobody has looked yet': {},
+  'the file makes no sense': { files: { 'update/state.json': null } },
+  'this is no desktop conversation': { files: { 'update/state.json': known }, entrypoint: 'cli' },
+})) {
+  test(`a message goes out as written when ${why}`, async ($, on) => {
+    const it = await world($, on, options)
+    await say($, '帮我看看')
+    expect([it.prompts[0].text, it.prompts[0].context]).toEqual(['帮我看看', undefined])
+  })
+}
+
+for (const stuck of ['update/state.json', 'update/told-']) test(`a disk that does not answer for ${stuck} holds a message back for a second at most, and the next one gets the news`, async ($, on) => {
+  const it = await world($, on, { files: { 'update/state.json': known }, stuck })
+  const sent = say($, '帮我看看')
+  await it.clock.advance(900)
+  expect(it.prompts.length).toBe(0)
+  await it.clock.advance(200)
+  await sent
+  expect([it.prompts[0].text, it.prompts[0].context]).toEqual(['帮我看看', undefined])
+  it.release()
+  await it.clock.advance(100)
+  await say($, '再来')
+  expect(it.prompts[1].context).toEqual([NEWS])
+})
+
+// An hour is 2400 looks at the request folder, so it needs more than the usual five seconds.
+test('GitHub is asked when nobody did for a day, and not again within the hour', { timeoutMs: 60_000 }, async ($, on) => {
+  const it = await world($, on, { files: { 'update/state.json': { looked: 1_000_000 - 86_400_000 } } })
+  await it.clock.advance(60_000)
+  expect(it.runs.length).toBe(1)
+  expect(it.runs[0][0]).toBe('node')
+  expect(it.runs[0][1]).toMatch(/codex-review[\\/]scripts[\\/]update\.mjs$/)
+  expect(it.runs[0].slice(2)).toEqual(['--look'])
+  await it.clock.advance(3_600_000)
+  expect(it.runs.length).toBe(2)
+})
+
+for (const [why, state] of Object.entries({ 'somebody did today': { looked: 1_000_000 - 86_300_000 }, 'the user switched it off': { off: true } })) {
+  test(`GitHub is left alone when ${why}`, async ($, on) => {
+    const it = await world($, on, { files: { 'update/state.json': state } })
+    await it.clock.advance(60_000)
+    expect(it.runs).toEqual([])
+  })
+}
+
+for (const [why, update] of Object.entries({ 'never ends': () => new Promise(() => {}), fails: () => { throw new Error('no node here') } })) {
+  test(`reviews are opened as ever while the search for a newer version ${why}`, async ($, on) => {
+    const it = await world($, on, { update })
+    it.ask(REVIEW)
+    await it.clock.advance(1_600)
+    expect([it.runs.length, it.answer().status]).toEqual([1, 'opened'])
   })
 }

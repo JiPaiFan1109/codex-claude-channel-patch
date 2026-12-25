@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { VERSION } from "../plugin/codex-review/scripts/update-state.mjs";
 
 const raw = readFileSync("check-channel.ps1");
 const script = raw.toString("utf8").replaceAll("\r\n", "\n");
@@ -32,7 +33,11 @@ function part(name) {
   return /\}\s*$/.test(script.slice(from, line)) ? script.slice(from, line + 1) : script.slice(from, end + 3);
 }
 
-function run(folder, names, body, env = {}, seconds = 40) {
+// Git without the user's own settings, which may ask for a signature under every commit.
+const plain = { ...process.env, GIT_CONFIG_GLOBAL: "NUL" };
+
+// The time only has to end what hangs. On a computer that is busy with something else, everything here takes several times as long.
+function run(folder, names, body, env = {}, seconds = 180) {
   const file = join(folder, "test.ps1");
   writeFileSync(file, `\uFEFF$ErrorActionPreference='Stop'\n[Console]::OutputEncoding=[Text.Encoding]::UTF8\n${names.map(part).join("\n")}\n${body}`);
   const result = spawnSync(powershell, ["-NonInteractive", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], {
@@ -430,7 +435,7 @@ $text=foreach($line in [IO.File]::ReadAllLines("$PSScriptRoot\cases.txt")){
   }
 }
 $text -join [char]10
-`.replace("${0}", () => choose), {}, 110);
+`.replace("${0}", () => choose), {}, 400);
   const counts = { asked: 0, unread: 0, touched: 0, replaced: 0, patched: 0 };
   for (const line of out.split(/\r?\n/)) {
     const [one, result, plain, replace, later, advice] = line.split("|"), [n, fails] = one.split(" "), [name, state, can] = result.split(" "), at = `${cases[n].join(" ")} → ${line}`;
@@ -561,7 +566,7 @@ test("nothing is changed while something only the user can settle is open", () =
     const home = join(folder, `${n}`); put(home, entries);
     const before = list(home).map(name => [name, readFileSync(name, "latin1")]);
     const result = spawnSync(powershell, ["-NonInteractive", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolve("check-channel.ps1"), "-Repair", ...(n % 2 ? ["-Replace"] : [])], {
-      cwd: home, encoding: "utf8", windowsHide: true, timeout: 60_000,
+      cwd: home, encoding: "utf8", windowsHide: true, timeout: 180_000,
       env: { SystemRoot: windows, PATH: `${dirname(process.execPath)};${windows}\\System32`, PATHEXT: ".COM;.EXE;.BAT;.CMD", USERPROFILE: home, TEMP: folder, TMP: folder, LOCALAPPDATA: home, APPDATA: home, PSModulePath: join(windows, "System32/WindowsPowerShell/v1.0/Modules") }
     });
     assert.equal(result.status, 2, result.stdout + result.stderr);
@@ -728,6 +733,7 @@ function Read-Json {}
 function Test-Damaged {}
 function Get-ClaudeList { , @() }
 function Test-ClaudePlugin($id){ New-Result $id $id '正常' 'y' }
+$asked=0; function Test-Version { $script:asked++; New-Result 'version' 'v' '正常' 'y' }
 foreach($name in 'Test-Desk','Test-Rules','Test-OldData','Test-CodexSection','Test-ClaudeSection','Test-Adapter'){ Set-Item "function:$name" { } }
 $path=$env:Path; $hasNode=$true
 foreach($name in 'good','broken','old','none','not a program'){ $env:Path="$PSScriptRoot\$name$(if($name -ne 'not a program'){' bin'});$path"; $r=@(Test-Channel); $c=$r | Where-Object Id -like 'codex-command*'; "$name|$($c.Id)|$($c.State)|$($c.Detail)|$($c.Advice)" }
@@ -737,6 +743,7 @@ function Get-ClaudeList { , @(@{id=$ClaudePlugins['claude-official'].Key;scope='
 function Test-ClaudePlugin($id,$node,$unread){ New-Result $id $id '正常' "$(if($unread){"$node $unread"})" }
 "$((Test-Channel | Where-Object Id -eq 'claude-official').Detail)"
 $hasNode=$false; $r=@(Test-Channel); "$(($r | Where-Object Id -eq 'node').Advice)"; "$(($r | Where-Object Id -eq 'codex-files').Advice)"
+"$asked $(($r | Where-Object Id -eq 'version').Detail)"
 `, { PATH: `${dirname(node)};${windows}\\System32` }).split(/\r?\n/);
   const at = name => out.find(line => line.startsWith(`${name}|`)).split("|").slice(1);
   assert.deepEqual(at("good").slice(0, 3), ["codex-command", "正常", join(folder, "good bin/codex.cmd")]); assert.deepEqual(at("none").slice(0, 2), ["codex-command", "异常"]);
@@ -744,6 +751,7 @@ $hasNode=$false; $r=@(Test-Channel); "$(($r | Where-Object Id -eq 'node').Advice
   // All three plugins are held against Claude's own list, and here it names none.
   assert.equal(out[5], "claude-bridge-user 异常|claude-official-user 注意|codex-command-user 注意|opener-user 异常");
   assert.match(out[6], /config\.toml/); assert.equal(out[7], `${node} no good`, "the second look knows Node.js too"); assert.match(out[8], /Codex 自带的那一份不算/); assert.equal(out[9], "先装好 Node.js，再检查一次。");
+  assert.equal(out[10], "1 y", "GitHub is asked once, however often it checks");
 });
 
 test("programs run from this folder, end in time, and are the ones of the desktop apps", () => {
@@ -775,7 +783,7 @@ $Here=$PSScriptRoot; $CodexHome='C:\\of codex'
 `);
   // Node.js and Windows keep one of the two. The shell that comes with Git passes on both.
   const alias = `alias.both=!https_proxy=a HTTPS_PROXY=a CLAUDE_CONFIG_DIR=x ${quoted(powershell)} -NonInteractive -NoProfile -ExecutionPolicy Bypass -File ${quoted(file)}`;
-  const result = spawnSync("git", ["-c", alias, "both"], { cwd: folder, encoding: "utf8", windowsHide: true, timeout: 40_000 });
+  const result = spawnSync("git", ["-c", alias, "both"], { cwd: folder, encoding: "utf8", windowsHide: true, timeout: 180_000 });
   assert.equal(result.status, 0, result.stderr); assert.deepEqual(result.stdout.trim().split(/\r?\n/), ["2", "C:\\of codex,,a"]);
 });
 
@@ -799,7 +807,7 @@ $null=$other.AddArgument('${name}').AddArgument($ready).AddArgument($leave)
   assert.match(out, /另一个安装窗口正在安装，这边没有做任何改动/);
   const trap = script.slice(script.indexOf("\ntrap {"), script.indexOf("$needed = (Join-Path"));
   writeFileSync(join(folder, "trap.ps1"), `\uFEFF$ErrorActionPreference='Stop'\n[Console]::OutputEncoding=[Text.Encoding]::UTF8\nfunction Read-It { [IO.File]::ReadAllText("$PSScriptRoot\\none\\x") }\n${trap}\nRead-It\n'went on'\n`);
-  const result = spawnSync(powershell, ["-NonInteractive", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(folder, "trap.ps1")], { encoding: "utf8", windowsHide: true, timeout: 30_000 });
+  const result = spawnSync(powershell, ["-NonInteractive", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(folder, "trap.ps1")], { encoding: "utf8", windowsHide: true, timeout: 180_000 });
   assert.equal(result.status, 1); assert.match(result.stdout, /^中途出错，没有做完：[^\n]+。再来一次试试。\s*$/);
 });
 
@@ -891,7 +899,7 @@ test("a download is used only at the pinned commit and Codex gets a catalogue th
   mkdirSync(join(remote, "compatibility/native/scripts"), { recursive: true });
   writeFileSync(join(remote, "compatibility/native/scripts/mcp.mjs"), "// line\n// line\n");
   writeFileSync(join(remote, "LICENSE"), "MIT\n");
-  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd: remote, encoding: "utf8" }).trim();
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd: remote, env: plain, encoding: "utf8" }).trim();
   git("init", "-q"); git("add", "."); git("commit", "-qm", "x"); git("tag", "v2.1.1");
   // Not a file:// address: Git cannot open one with a ' in it, and this project can be anywhere.
   const base = `${join(folder, "remote").replaceAll("\\", "/")}/`;
@@ -1027,10 +1035,78 @@ $held=[IO.File]::Open($ClaudeRules,'Open','Read','None'); $now=Test-Rules; $held
   chmodSync(join(folder, "read-only", A), 0o644);
 });
 
-test("the names and versions in the script are the ones of the files", () => {
-  const market = JSON.parse(readFileSync("plugin/.claude-plugin/marketplace.json", "utf8")), manifest = JSON.parse(readFileSync("plugin/codex-review/.claude-plugin/plugin.json", "utf8"));
+test("a newer version is worth a note, and not knowing of one is no fault", () => {
+  const folder = temporary();
+  put(folder, Object.fromEntries([0, 1, 4].map(code => [`${code}/codex-review/scripts/update.mjs`, `console.log("答复 ${code}"); process.exitCode = ${code};`])));
+  const out = run(folder, ["New-Result", "Invoke-Program", "Test-Version"], String.raw`
+. {${constants}}
+foreach($n in 0,1,4){ $OpenerSource="$PSScriptRoot\$n"; $r=Test-Version ${literal(process.execPath)}; "$($r.State) $($r.Detail) $($r.Advice)" }
+$r=Test-Version ''; "$($r.State) $($r.Detail)"
+`).split(/\r?\n/);
+  assert.equal(out[0], "正常 答复 0 "); assert.match(out[1], /^正常 \d+\.\d+\.\d+。没有查 GitHub/); assert.match(out[2], /^注意 答复 4 双击“更新\.cmd”/); assert.equal(`${out[3]} `, out[1]);
+});
+
+test("an update takes a clone and an unpacked ZIP to the newest version, and nothing the user changed is lost", () => {
+  const folder = temporary(), hub = join(folder, "hub"), git = execFileSync("where.exe", ["git.exe"], { encoding: "utf8" }).split(/\r?\n/)[0];
+  const at = (place, ...args) => execFileSync(git, ["-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args], { cwd: place, env: plain, encoding: "utf8", windowsHide: true }).trim();
+  const release = version => ({ "plugin/codex-review/.claude-plugin/plugin.json": { version }, "说明.md": `${version}\n` });
+  const publish = version => { put(hub, release(version)); at(hub, "add", "."); at(hub, "commit", "--quiet", "-m", version); };
+  mkdirSync(hub); at(hub, "init", "--quiet", "--initial-branch=main"); publish("1.0.0");
+  for (const name of ["clone", "tagged", "it's changed", "own", "offline"]) at(folder, "clone", "--quiet", hub, name);
+  // The user may have cloned a fork, or a mirror that is gone by now.
+  at(join(folder, "tagged"), "checkout", "--quiet", "--detach"); at(join(folder, "tagged"), "remote", "set-url", "origin", join(folder, "gone"));
+  // What the user did to a clone and to an unpacked ZIP, which has no records of Git.
+  const mine = { "说明.md": "我改过\n", "我的.txt": "mine" }; at(join(folder, "own"), "commit", "--quiet", "--allow-empty", "-m", "mine");
+  put(join(folder, "clone"), { "我加的.txt": "mine" }); at(join(folder, "clone"), "add", ".");
+  put(join(folder, "it's changed"), mine); for (const name of ["zip", "zip busy", "zip offline"]) put(join(folder, name), { ...release("1.0.0"), ...mine, "pinned/plugin/a.txt": "kept" });
+  publish("1.1.0");
+  // To Git, every folder here but GitHub's belongs to another account of Windows.
+  put(folder, { "git.config": `[safe]\n${["", "/.git"].map(end => `\tdirectory = "${hub.replaceAll("\\", "/")}${end}"\n`).join("")}` }); const others = { GIT_CONFIG_GLOBAL: join(folder, "git.config"), GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
+  const out = run(folder, [...files, "Invoke-Program", "Invoke-Online", "Update-Folder"], String.raw`
+. {${constants}}
+function Get-Program { ${literal(git)} }
+function Start-Sleep { }
+Set-Alias git ${literal(git)}
+$n=0
+foreach($name in 'clone','tagged','it''s changed','it''s changed','own','offline','zip','zip','zip busy','zip busy','zip offline'){
+  $n++; $Stamp='{0:00}' -f $n; $Here="$PSScriptRoot\$name"; $Pinned="$Here\pinned"; $OpenerSource="$Here\plugin"; $Repository="$PSScriptRoot\$(if($name -like '*offline'){'nowhere'}else{'hub'})"
+  # Another program is reading one of the files, the first time.
+  $held=if($n -eq 9){ [IO.File]::Open("$Here\说明.md",'Open','Read','Read') }
+  "== $name"; try{ Update-Folder }catch{ $_.Exception.Message -replace '\s+',' ' }finally{ if($held){ $held.Dispose() } }
+  # The user agrees, and the command is run as it stands there.
+  if($n -eq 3){ Invoke-Expression ($Error[0].Exception.Message -replace '(?s)^.*，运行 | 还原，.*$') }
+}
+`, others, 300).split("== ").slice(1).map(text => text.trim().split(/\r?\n/));
+  const text = (...name) => existsSync(join(folder, ...name)) ? readFileSync(join(folder, ...name), "utf8").replaceAll("\r\n", "\n") : undefined;
+  assert.deepEqual(out.map(([name]) => name), ["clone", "tagged", "it's changed", "it's changed", "own", "offline", "zip", "zip", "zip busy", "zip busy", "zip offline"]);
+  assert.match(out[2][1], /有文件被改过，更新会盖掉它们，所以没有动：说明\.md。/);
+  for (const n of [0, 1, 3]) { assert.match(out[n][1], /从 1\.0\.0 更新到了 1\.1\.0/, out[n].join("\n")); assert.equal(text(out[n][0], "说明.md"), "1.1.0\n"); }
+  assert.equal(text("clone", "我加的.txt"), "mine"); assert.equal(text("it's changed", "我的.txt"), "mine");
+  assert.match(out[4][1], /^从 GitHub 取最新版没有成功.*Git 说的是：.*fast-forward/); assert.equal(text("own", "说明.md"), "1.0.0\n");
+  for (const n of [5, 10]) assert.match(out[n][1], /^从 GitHub 取最新版没有成功.*Git 说的是：.*nowhere/);
+  assert.equal(text("offline", "说明.md"), "1.0.0\n"); assert.equal(text("zip offline", "说明.md"), "我改过\n"); assert.deepEqual(readdirSync(join(folder, "zip offline/pinned")), ["plugin"]);
+  // The ZIP is a clone from now on. What it was before stays next to the downloaded plugins.
+  assert.match(out[6].join("\n"), /原来的文件留在 [^]*从 1\.0\.0 更新到了 1\.1\.0/); assert.match(out[7][1], /已经是最新的 1\.1\.0/);
+  // One that stopped half-way is simply done once more, and what it was at first is still there.
+  assert.ok(out[8].length === 2 && out[8][1].includes("说明.md"), out[8].join("\n")); assert.match(out[9].join("\n"), /原来的文件留在 [^]* 1\.1\.0/);
+  for (const [name, copies] of [["zip", ["before-update-07"]], ["zip busy", ["before-update-09", "before-update-10"]]]) {
+    assert.deepEqual(readdirSync(join(folder, name, "pinned")), [...copies, "plugin"]);
+    assert.deepEqual([text(name, "pinned", copies[0], "说明.md"), text(name, "pinned", copies[0], "我的.txt"), text(name, "pinned", copies[0], "pinned"), text(name, "我的.txt"), text(name, "pinned/plugin/a.txt")], ["我改过\n", "mine", undefined, "mine", "kept"]);
+    assert.equal(at(join(folder, name), "diff", "--name-only", "HEAD"), ""); assert.equal(text(name, "说明.md"), "1.1.0\n");
+  }
+});
+
+test("every place names the same version, and a change of what gets installed comes with a new one", () => {
+  const market = JSON.parse(readFileSync("plugin/.claude-plugin/marketplace.json", "utf8")), { version } = JSON.parse(readFileSync("plugin/codex-review/.claude-plugin/plugin.json", "utf8"));
   assert.ok(script.includes(`$Opener = '${market.plugins[0].name}@${market.name}'`));
-  assert.ok(script.includes(`Key = $Opener; Version = '${manifest.version}'`));
+  assert.ok(script.includes(`Key = $Opener; Version = '${version}'`));
+  assert.equal(VERSION, version); assert.equal(/^## (\S+)/m.exec(readFileSync("CHANGELOG.md", "utf8"))?.[1], version);
+  assert.ok(readFileSync("RESTORE.md", "utf8").includes(`Claude 复核扩展 ${version}，`));
+  const repository = /^const REPOSITORY = "(.+)";$/m.exec(readFileSync("plugin/codex-review/scripts/update.mjs", "utf8"))[1];
+  assert.ok(script.includes(`$Repository = '${repository}.git'`)); assert.ok(readFileSync("README.md", "utf8").includes(repository));
+  // Others only hear of a change that has a version of its own.
+  const git = (...args) => spawnSync("git", args, { encoding: "utf8", windowsHide: true }).stdout?.trim();
+  if (git("tag", "--list", `v${version}`)) assert.equal(git("diff", "--name-only", `v${version}`, "--", "check-channel.ps1", "*.cmd", "plugin", "rules", "section", "shim", ":!*.test.*"), "", `these changed after ${version} was published, so a new version is due`);
   assert.ok(!/marketplace', 'remove'(?!, '(?:openai-codex', '--scope', 'user|keeveeg)')/.test(script), "no other source is ever removed");
 });
 
