@@ -23,6 +23,7 @@ const shipped = new Set([
   "2d32006e906f6471057097be4bdfef81e32bfc90ea0299c8e97eea6674559e40", // 1.0.0 app-server-broker.mjs
   "9adc8402872fed083da30eb893adf2d6f83131f7a2ff8faf883ffe3a1e1874a7", // 1.0.0 codex-companion.mjs
   "91f9e1847fb2fa41af32b1275200608c761840cf09a8ee07d232c38ba1040daf", // 1.0.0 lib/broker-lifecycle.mjs
+  "087204bfd47d1d429fb6742d4bf3dd725d4baf545b89984c99af55f1a951bed2", // 1.0.1 lib/codex.mjs
 ]);
 const me = fileURLToPath(import.meta.url);
 // Git settings decide the line endings of a checkout, so a digest ignores them.

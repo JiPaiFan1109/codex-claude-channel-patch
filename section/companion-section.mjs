@@ -17,8 +17,8 @@ export async function fileNewCompanionTask(client, thread, options, budgetMs = 2
     return client.request(method, params);
   };
   async function place() {
-    // Only an unambiguous section in this account. A removed/renamed section
-    // is a user choice. Never create duplicate sections or select by partial name.
+    // Only an unambiguous section. A removed/renamed section is a user choice.
+    // Never create duplicate sections or select by partial name.
     const matches = [];
     const seen = new Set();
     let cursor = null;
@@ -31,9 +31,11 @@ export async function fileNewCompanionTask(client, thread, options, budgetMs = 2
     } while (cursor);
     if (matches.length !== 1) return matches.length ? "ambiguous" : "missing";
     const sectionId = matches[0].id;
+    // All accounts on this computer share the section, and the sidebar shows the tasks of
+    // every one of them. So the first row counts, also when it belongs to another account.
     const rows = await send("thread/list", {
       sectionId, limit: 1, sortKey: "section_position", sortDirection: "asc",
-      currentAccountOnly: true, archived: false, modelProviders: [], sourceKinds: [], useStateDbOnly: true
+      archived: false, modelProviders: [], sourceKinds: [], useStateDbOnly: true
     });
     const beforeThreadId = rows.data[0]?.id;
     const threadId = thread.id;

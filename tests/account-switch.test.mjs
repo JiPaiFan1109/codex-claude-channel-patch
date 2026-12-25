@@ -83,7 +83,7 @@ async function world(t) {
     const timer = setTimeout(() => p.kill(), ms);
     p.on("error", fail); p.on("close", code => { clearTimeout(timer); done({ code, out, err }); });
   });
-  const lifecycle = pathToFileURL(join(root, "scripts/lib/broker-lifecycle.mjs")).href;
+  const lifecycle = pathToFileURL(join(root, "scripts/lib/broker-lifecycle.mjs")).href, client = pathToFileURL(join(root, "scripts/lib/app-server.mjs")).href;
   const record = () => {
     const dir = join(run, "data", "state");
     const file = existsSync(dir) && readdirSync(dir).map(d => join(dir, d, "broker.json")).find(existsSync);
@@ -99,7 +99,12 @@ async function world(t) {
     // The very command the /codex: commands run, as its own process each time.
     task: async () => {
       const seen = answered.length, r = await node([join(root, "scripts/codex-companion.mjs"), "task", "fixture"]);
-      return { ...r, accounts: [...new Set(answered.slice(seen))] };
+      return { ...r, accounts: [...new Set(answered.slice(seen))], thread: /Thread ready \((.+?)\)/.exec(r.err)?.[1] };
+    },
+    // Straight to Codex, past the shared service, with the login of that moment.
+    ask: async (method, params) => {
+      const r = await node(["--input-type=module", "-e", `const {CodexAppServerClient:C}=await import(${JSON.stringify(client)});const c=await C.connect(process.cwd(),{disableBroker:true,env:process.env});console.log(JSON.stringify(await c.request(${JSON.stringify(method)},${JSON.stringify(params)})));await c.close();process.exit()`]);
+      assert.equal(r.code, 0, r.err); return JSON.parse(r.out);
     },
     ensure: async () => {
       const r = await node(["--input-type=module", "-e", `const m=await import(${JSON.stringify(lifecycle)});const s=await m.ensureBrokerSession(process.cwd(),{timeoutMs:12000});console.log(s?.endpoint)`]);
@@ -124,15 +129,17 @@ async function world(t) {
 
 // One case at a time: each one starts several programs, and this machine is often busy.
 describe("a Codex account change", { concurrency: false }, () => {
-test("the next task uses the new account; a refreshed token keeps the shared service", { timeout: 110000 }, async t => {
+test("the next task uses the new account and goes to the top; a refreshed token keeps the shared service", { timeout: 110000 }, async t => {
   const w = await world(t);
   w.login("old");
+  const { section } = await w.ask("threadSection/create", { name: "\u534f\u4f5c\u590d\u6838" });
   await w.ensure();
   const first = await w.task();
   assert.equal(first.code, 0, first.err); assert.deepEqual(first.accounts, ["old"]); assert.match(first.out, /answered for old/);
   const before = w.record();
   w.login("old");
-  assert.deepEqual((await w.task()).accounts, ["old"]);
+  const second = await w.task();
+  assert.deepEqual(second.accounts, ["old"]);
   assert.equal(w.record().endpoint, before.endpoint, "a token refresh is no account change");
   w.login("new");
   const switched = await w.task();
@@ -140,8 +147,12 @@ test("the next task uses the new account; a refreshed token keeps the shared ser
   const after = w.record();
   assert.notEqual(after.endpoint, before.endpoint); assert.equal(alive(before.pid), false, "the old service ended");
   assert.ok(!existsSync(before.sessionDir), "its folder is gone");
-  assert.deepEqual((await w.task()).accounts, ["new"]);
+  const last = await w.task();
+  assert.deepEqual(last.accounts, ["new"]);
   assert.equal(w.record().endpoint, after.endpoint);
+  // The section is shared: the newest task is first, above those of the other account.
+  const { data } = await w.ask("thread/list", { sectionId: section.id, sortKey: "section_position", sortDirection: "asc", modelProviders: [] });
+  assert.ok(first.thread); assert.deepEqual(data.map(thread => thread.id), [last, switched, second, first].map(task => task.thread));
   const text = readFileSync(after.file, "utf8");
   assert.ok(!/example\.test|account-(?:old|new)|user-(?:old|new)|invented/.test(text), "no account detail is written down");
 });

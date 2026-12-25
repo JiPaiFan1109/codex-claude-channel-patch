@@ -1,4 +1,4 @@
-// Reads the sidebar metadata of the current account. With --create it also adds the review
+// Reads the sidebar metadata on this computer. With --create it also adds the review
 // section when there is none. With --settings it reads the plugins in config.toml instead.
 // It never creates a thread or submits a turn.
 import { spawn } from "node:child_process";
@@ -15,7 +15,8 @@ export async function countReviews(pages) {
   const matches=(await pages("threadSection/list",{})).filter(s=>s.name===SECTION && s.id);
   if(matches.length!==1) return {status:matches.length?"ambiguous":"missing"};
   const sectionId=matches[0].id;
-  const params={sourceKinds:[],modelProviders:[],archived:false,currentAccountOnly:true,useStateDbOnly:true};
+  // Of every account on this computer, like the sidebar.
+  const params={sourceKinds:[],modelProviders:[],archived:false,useStateDbOnly:true};
   const target=await pages("thread/list",{...params,sectionId,sortKey:"section_position"});
   const outside=await pages("thread/list",{...params,sectionId:null,searchTerm:"Codex Companion Task"});
   const task=t=>t.originator==="Claude Code" && t.ephemeral===false &&

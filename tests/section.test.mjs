@@ -22,7 +22,7 @@ test("new persistent companion is filed before the first entry and read back by 
   assert.equal(await w.run(),"filed");
   assert.deepEqual(w.calls.map(x=>x.method),["threadSection/list","thread/list","thread/section/move","thread/read"]);
   assert.deepEqual(w.calls[2].params,{threadId:"thread1",sectionId:"reviews",beforeThreadId:"older"});
-  assert.equal(w.calls[1].params.currentAccountOnly,true);
+  assert.ok(!w.calls[1].params.currentAccountOnly,"the first row may belong to another account");
   assert.deepEqual(w.calls.at(-1).params,{threadId:"thread1",includeTurns:false});
 });
 test("section discovery is paginated and an empty section needs no insertion point",async()=>{
@@ -70,14 +70,14 @@ test("timeout on move does not retry",async()=>{
   const w=world({"thread/section/move":()=>new Promise(()=>{})});
   assert.equal(await w.run({}, {}, 20),"timeout");assert.equal(w.calls.length,3);
 });
-test("channel check only counts same-account standalone tasks and reads no turns",async()=>{
+test("channel check counts the standalone tasks of every account and reads no turns",async()=>{
   const row={...originalThread,name:"Codex Companion Task: example"};
   const calls=[];
   const result=await countReviews(async(method,params)=>{
     calls.push(method);
     if(method==="threadSection/list")return [target];
     assert.equal(method,"thread/list");
-    assert.equal(params.currentAccountOnly,true);
+    assert.ok(!params.currentAccountOnly);
     assert.equal(params.archived,false);
     assert.equal(params.useStateDbOnly,true);
     if(params.sectionId==="reviews")return [{...row,section:target,name:"用户重命名"},{...row,originator:"Codex Desktop",section:target}];
