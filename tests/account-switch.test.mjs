@@ -97,8 +97,8 @@ async function world(t) {
     auth, login, record, answered,
     store: line => writeFileSync(join(home, "config.toml"), readFileSync(join(home, "config.toml"), "utf8").replace(/^.*cli_auth_credentials_store.*$/m, line)),
     // The very command the /codex: commands run, as its own process each time.
-    task: async () => {
-      const seen = answered.length, r = await node([join(root, "scripts/codex-companion.mjs"), "task", "fixture"]);
+    task: async (...more) => {
+      const seen = answered.length, r = await node([join(root, "scripts/codex-companion.mjs"), "task", ...more, "fixture"]);
       return { ...r, accounts: [...new Set(answered.slice(seen))], thread: /Thread ready \((.+?)\)/.exec(r.err)?.[1] };
     },
     // Straight to Codex, past the shared service, with the login of that moment.
@@ -142,6 +142,9 @@ test("the next task uses the new account and goes to the top; a refreshed token 
   assert.deepEqual(second.accounts, ["old"]);
   assert.equal(w.record().endpoint, before.endpoint, "a token refresh is no account change");
   w.login("new");
+  // A task of the other account goes on with the new one, in the place it already has.
+  const resumed = await w.task("--resume-last");
+  assert.equal(resumed.code, 0, resumed.err); assert.deepEqual(resumed.accounts, ["new"]); assert.equal(resumed.thread, second.thread);
   const switched = await w.task();
   assert.equal(switched.code, 0, switched.err); assert.deepEqual(switched.accounts, ["new"]); assert.match(switched.out, /answered for new/);
   const after = w.record();
