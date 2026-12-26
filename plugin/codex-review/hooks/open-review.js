@@ -375,8 +375,8 @@ async function poll($, state) {
 
 // What GitHub said last, and what the user decided. When that cannot be read, nobody is asked or told.
 async function updateState($, home) {
-  const choices = `${home}/update/choices.json`, state = await $.fs.read(`${home}/update/state.json`).catch(() => "");
-  return [stateIn(state), await $.fs.exists(choices) ? choicesIn(await $.fs.read(choices)) : {}];
+  const skipped = `${home}/update/skipped.json`, state = await $.fs.read(`${home}/update/state.json`).catch(() => "");
+  return [stateIn(state), choicesIn(await $.fs.exists(`${home}/update/off.json`), await $.fs.exists(skipped) ? await $.fs.read(skipped) : undefined)];
 }
 
 // GitHub is asked once a day, by a script and beside everything else here.

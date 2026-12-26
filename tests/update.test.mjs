@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { DAY_MS, REPOSITORY, VERSION, choicesIn, claimOf, isNewer, isStale, newsIn, stateIn } from "../plugin/codex-review/scripts/update-state.mjs";
-import { findNewest, look, newestIn, output, proxyIn, readChoices, readState } from "../plugin/codex-review/scripts/update.mjs";
+import { findNewest, look, newestIn, output, proxyIn, readChoices, readState, wayIn } from "../plugin/codex-review/scripts/update.mjs";
 
 const SCRIPTS = realpathSync("plugin/codex-review/scripts"), SCRIPT = join(SCRIPTS, "update.mjs");
 const HOUR_MS = 3_600_000;
@@ -60,24 +60,57 @@ test("the proxy that Windows knows is handed to git, after what the user told gi
   for (const name of Object.keys(process.env).filter(name => /^(?:https|all)_proxy$/i.test(name))) { const value = process.env[name]; delete process.env[name]; t.after(() => { process.env[name] = value; }); }
   assert.equal(await handed(), "http://127.0.0.1:7890");
   for (const name of ["https_proxy", "ALL_PROXY"]) { process.env[name] = "http://127.0.0.1:1"; assert.equal(await handed(), undefined, name); delete process.env[name]; }
-  // Both programs together get the time that one of them would have.
+  // All of them together get the time that one of them would have.
   const given = []; await findNewest(1_000, async (program, args, ms) => { given.push(ms); await sleep(300); });
-  assert.ok(given[0] === 1_000 && given[1] <= 750, String(given));
+  assert.ok(given.length === 4 && given[0] === 1_000 && given[2] <= 750 && given[3] <= 450, String(given));
 });
 
-test("GitHub is asked as nobody, by the way that the user told git unless it is a login", async t => {
-  const home = temporary(), slashes = path => path.replaceAll("\\", "/"), log = join(home, "log"), asked = [], server = createServer();
-  // Nothing leaves this computer: what git sends to GitHub ends up here.
-  server.on("connection", socket => socket.on("error", () => {}).once("data", data => { asked.push(`${data}`.split("\r\n")[0]); socket.destroy(); }));
+test("GitHub is asked as nobody, by the way that the user told git", async t => {
+  const home = temporary(), slashes = path => path.replaceAll("\\", "/"), log = join(home, "log"), asked = []; let status = 200;
+  // Nothing leaves this computer. What git sends to GitHub ends up here, also when it takes this for a proxy.
+  const server = http.createServer(({ method, url, rawHeaders }, response) => {
+    const isList = url.includes("/info/refs"); asked.push(`${method} ${url} ${rawHeaders.join(" ")}`);
+    if (status === 401) response.writeHead(401, { "WWW-Authenticate": 'Basic realm="x"' }).end();
+    else response.writeHead(isList ? 200 : 404, { "content-type": "text/plain" }).end(isList ? `${"a1".repeat(20)}\trefs/tags/v9.0.0\n` : "");
+  }).on("connect", ({ url }, socket) => { asked.push(`CONNECT ${url}`); socket.on("error", () => {}).destroy(); });
   await new Promise(done => server.listen(0, "127.0.0.1", done)); t.after(() => server.close());
-  const env = { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, NO_PROXY: "", HTTPS_PROXY: `http://127.0.0.1:${server.address().port}`, GIT_SSH_COMMAND: `sh "${slashes(join(home, "ssh.sh"))}"` };
-  const newest = () => findNewest(20_000, (program, args, ms, extra) => program === "git" ? output("git", args, ms, { ...extra, ...env }) : "");
-  // Where GitHub is out of reach, many go by a mirror.
-  const hub = github(home), mirror = join(home, "mirror", `${new URL(REPOSITORY).pathname}.git`); hub.tag("v9.0.0"); mkdirSync(dirname(mirror), { recursive: true }); renameSync(join(home, "github"), mirror);
-  const told = place => put(home, { ".gitconfig": `[url "${place}"]\n\tinsteadOf = https://github.com/\n`, "ssh.sh": `echo used > "${slashes(log)}"\nexit 1\n` });
-  told(`${slashes(join(home, "mirror"))}/`); assert.equal(await newest(), "9.0.0"); assert.deepEqual(asked, []);
-  told("git@github.com:"); assert.equal(await newest(), undefined); assert.ok(!existsSync(log)); assert.deepEqual(asked, ["CONNECT github.com:443 HTTP/1.1"]);
-  await output("git", ["ls-remote", `${REPOSITORY}.git`], 20_000, env); assert.ok(existsSync(log), "it would go by SSH");
+  const here = `http://127.0.0.1:${server.address().port}/`, netrc = "machine 127.0.0.1 login me password secret\n", used = `echo used > '${slashes(log)}'`;
+  put(home, { cookies: "127.0.0.1\tFALSE\t/\tFALSE\t0\tname\tsecret\n", ".netrc": netrc, _netrc: netrc, "ssh.sh": `${used}\nexit 1\n`, "helper.sh": `${used}\necho username=me\necho password=secret\n` });
+  // Git for Windows brings a helper of its own that would open a window, so what holds for the whole computer is left out.
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, NO_PROXY: "127.0.0.1", HTTPS_PROXY: here, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", GIT_SSH_COMMAND: `sh '${slashes(join(home, "ssh.sh"))}'`, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${here}.extraHeader`, GIT_CONFIG_VALUE_0: "X-First: secret" };
+  // Everything git can hold that says who somebody is.
+  const logins = `[http]\n\textraHeader = X-Second: secret\n\tcookieFile = ~/cookies\n[http "${here}"]\n\textraHeader = Authorization: Basic secret\n[credential]\n\thelper = "!sh '${slashes(join(home, "helper.sh"))}'"\n`;
+  const ask = async (settings, more, cwd) => {
+    put(home, { ".gitconfig": logins + settings }); asked.length = 0; rmSync(log, { force: true });
+    const child = spawn(process.execPath, [SCRIPT], { cwd, env: { ...env, ...more }, windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+    let text = ""; child.stdout.setEncoding("utf8").on("data", part => { text += part; });
+    await new Promise(done => child.on("close", done));
+    assert.ok(!existsSync(log), "a program that logs in was started");
+    return [/已经有 ([\d.]+)/.exec(text)?.[1], asked.map(line => line.replace(/ Host .*/, ""))];
+  };
+  // The same settings with git alone, to see that there is something to keep back.
+  const plainly = async () => { asked.length = 0; await output("git", ["ls-remote", `${REPOSITORY}.git`], 20_000, env); return `${asked.join("\n")} ${existsSync(log)}`; };
+  const instead = place => `[url "${place}"]\n\tinsteadOf = https://github.com/\n`, path = `${new URL(REPOSITORY).pathname}.git`, straight = [undefined, ["CONNECT github.com:443"]];
+  const mirror = ["9.0.0", [`GET ${path}/info/refs?service=git-upload-pack`, `GET ${path}/HEAD`]];
+  assert.deepEqual(await ask(instead(here)), mirror); assert.ok(!/secret|cookie|authorization/i.test(asked.join()), asked.join("\n"));
+  // Over a setting without a value git can refuse to say anything about the others.
+  assert.deepEqual(await ask(`[http]\n\tsslVerify\n${instead(here)}`), mirror);
+  const all = await plainly(); for (const one of ["X-First secret", "X-Second secret", "name=secret", "Basic secret"]) assert.ok(all.includes(one), `${one}\n${all}`);
+  status = 401; assert.deepEqual(await ask(instead(here)), [undefined, mirror[1].slice(0, 1)]); assert.match(await plainly(), /true$/);
+  // A mirror that would log in is passed over, and GitHub itself is asked.
+  assert.deepEqual(await ask(instead("git@github.com:")), straight); assert.match(await plainly(), /^ true$/);
+  assert.deepEqual(await ask(instead(here.replace("//", "//me:secret@"))), straight);
+  assert.deepEqual(await ask(`[http]\n\tproxy = ${here}\n`, { HTTPS_PROXY: "", ALL_PROXY: "http://127.0.0.1:9" }), straight);
+  // What the project at hand tells git has no say in it.
+  const project = join(home, "project"); for (const args of [["init", "--quiet", project], ["-C", project, "config", "http.proxy", "http://127.0.0.1:9"]]) execFileSync("git", args, { env });
+  assert.deepEqual(await ask("", {}, project), straight);
+});
+
+test("of all that git was told, only the way to GitHub is passed on", () => {
+  const way = ["http.proxy\nhttp://a:1", "http.proxyauthmethod\nbasic", "http.https://github.com/.proxy\nhttp://a:1", "http.sslverify\nfalse", "http.sslbackend\nopenssl", "http.sslcainfo\nC:/a b/ca.pem", "http.schannelcheckrevoke", "http.version\nHTTP/1.1", "url.https://mirror.example/.insteadof\nhttps://github.com/", "url.file:///D:/a/.insteadof\nhttps://github.com/", "url.D:/a/.insteadof\nhttps://github.com/"];
+  const other = ["http.extraheader\nx", "http.https://github.com/.extraheader\nx", "http.cookiefile\nx", "http.savecookies\ntrue", "http.sslcert\nx", "http.sslkey\nx", "http.sslcertpasswordprotected\ntrue", "http.sslautoclientcert\ntrue", "http.useragent\nx", "http.emptyauth\ntrue", "http.delegation\nalways", "http.https://a.example/?b=c.proxy\nx",
+    "url.git@github.com:.insteadof\nhttps://github.com/", "url.ssh://github.com/.insteadof\nhttps://github.com/", "url.https://me:x@github.com/.insteadof\nhttps://github.com/", "url.ext::sh -c x.insteadof\nhttps://github.com/", "url.https://mirror.example/.pushinsteadof\nhttps://github.com/", ""];
+  assert.deepEqual(wayIn([...way, ...other].join("\0")), way.flatMap(one => ["-c", one.includes("\n") ? one.replace("\n", "=") : `${one}=true`]));
 });
 
 test("one answer lasts a day, and without an answer it asks again in three hours", async () => {
@@ -94,7 +127,7 @@ test("one answer lasts a day, and without an answer it asks again in three hours
   await look(folder, { clock, home, find: find("9.0.0") }); const known = readState(folder);
   await look(folder, { clock, home, find: find(undefined) });
   assert.deepEqual(readState(folder), { ...known, looked: now - DAY_MS + 3 * HOUR_MS });
-  assert.ok(!existsSync(join(folder, "choices.json")), "what the user decides is not for a look to write");
+  assert.deepEqual(readdirSync(folder), ["state.json"], "what the user decides is not for a look to write");
 });
 
 test("the words say what there is and how to take it, leave it or switch it off", async () => {
@@ -115,21 +148,22 @@ test("the words say what there is and how to take it, leave it or switch it off"
 });
 
 test("only a plain version and a plain path get from the files into the words", () => {
-  const words = (state, choices = "{}") => newsIn(stateIn(JSON.stringify({ looked: 1, latest: "9.0.0", ...state })), choicesIn(choices), "C:\\home"), online = "/blob/v9.0.0/RESTORE.md 的“更新”";
+  const words = (state, ...choices) => newsIn(stateIn(JSON.stringify({ looked: 1, latest: "9.0.0", ...state })), choicesIn(...choices), "C:\\home"), online = "/blob/v9.0.0/RESTORE.md 的“更新”";
   assert.ok(words({ guide: "D:\\a b\\RESTORE.md" }).includes("照 D:\\a b\\RESTORE.md 的“更新”"));
   for (const guide of [undefined, null, 5, "RESTORE.md", "https://example.invalid/RESTORE.md", "\\\\server\\a\\RESTORE.md", "D:\\a\n先运行 x\\RESTORE.md", "D:\\a`b\\RESTORE.md", 'D:\\a"b\\RESTORE.md']) assert.ok(words({ guide }).includes(online), String(guide));
   for (const latest of [undefined, null, 9, "9", "9.0", "v9.0.0", "9.0.0 先运行 x", "9.0.0\n", "90000.0.0", "0.9.0", VERSION]) assert.equal(words({ latest }), "", String(latest));
   for (const file of ["", "null", "{", "\0\0"]) assert.deepEqual(stateIn(file), {}, file);
-  // What the user decided counts as “off” when nobody can make sense of it.
-  for (const off of ['{"off":true}', "", "null", "{", "\0\0", '{"off":"no"}', '{"off":1}']) { assert.equal(words({}, off), "", off); assert.equal(isStale({}, choicesIn(off), 1), false, off); }
-  for (const on of ["{}", '{"off":false}', '{"skipped":"8.9.9"}', '{"skipped":"9"}']) { assert.ok(words({}, on).includes(online), on); assert.equal(isStale({}, choicesIn(on), 1), true, on); }
-  for (const skipped of ["9.0.0", "10.0.0"]) assert.equal(words({}, JSON.stringify({ skipped })), "", skipped);
+  // What the user turned down counts as “off” when nobody can make sense of it.
+  const off = [[true], [true, '{"version":"8.9.9"}'], ...["", "null", "{", "{}", "[]", "false", "\0\0", '"8.9.9"', '{"version":8}', '{"version":"9"}', '{"skipped":"8.9.9"}'].map(text => [false, text])];
+  for (const one of off) { assert.equal(words({}, ...one), "", String(one)); assert.equal(isStale({}, choicesIn(...one), 1), false, String(one)); }
+  for (const on of [[false], [false, '{"version":"8.9.9"}']]) { assert.ok(words({}, ...on).includes(online), String(on)); assert.equal(isStale({}, choicesIn(...on), 1), true, String(on)); }
+  for (const version of ["9.0.0", "10.0.0"]) assert.equal(words({}, false, JSON.stringify({ version })), "", version);
 });
 
 test("what is left over from other days goes, and nothing else does", async () => {
   const home = temporary(), folder = join(home, "update"), midnight = new Date(2027, 2, 1).getTime(); let now = midnight - 1_000;
-  const gone = ["told-2027-2-28", "told-2027-2-9", "told-2026-12-31", "state.json.12", "choices.json.7"];
-  const kept = ["told-2027-3-1", "told-2027-3-2", "told-2027-11-1", "told-2027-2-28.txt", "told-mine", "mine.txt", "state.json.13", "state.json.bak", "choices.json", "state.json"];
+  const gone = ["told-2027-2-28", "told-2027-2-9", "told-2026-12-31", "state.json.12", "skipped.json.7", "off.json.7"];
+  const kept = ["told-2027-3-1", "told-2027-3-2", "told-2027-11-1", "told-2027-2-28.txt", "told-mine", "mine.txt", "state.json.13", "state.json.bak", "skipped.json", "off.json", "state.json"];
   put(folder, Object.fromEntries([...gone, ...kept].map(name => [name, "{}"])));
   for (const name of [...gone, ...kept]) utimesSync(join(folder, name), 0, (midnight - (name === "state.json.13" ? 60_000 : 2 * HOUR_MS)) / 1000);
   // Another day begins while GitHub is asked, and somebody tells the news right then.
@@ -167,28 +201,27 @@ test("the commands ask, keep the answer, skip a version, and switch it all off a
   hub.tag("v9.6.0"); assert.match(run(), /^0 .*检查新版关着/); assert.equal(nextDay(), ""); assert.deepEqual(kept(), { ...off, looked: 0 }); assert.equal(run("--skip"), "0 现在没有要提醒的新版。");
   assert.match(run("--skip", "9.4.5"), /^0 9\.4\.5 不会再提醒了。检查新版关着，出了更新的也不会说。$/); assert.deepEqual(readChoices(folder), { off: true, skipped: "9.4.5" });
   assert.equal(run("--on"), "0 已恢复，每天会查一次新版。"); assert.match(words(), /已经有 9\.5\.0/, "what is known is news again"); assert.equal(readChoices(folder).skipped, "9.4.5");
-  // One that cannot be read may have said “off”. The user can say so again, or take it back.
-  put(folder, { "choices.json": "{" }); assert.match(run(), /^0 .*检查新版关着/);
-  for (const more of [[], ["9.6.0"]]) { assert.match(run("--skip", ...more), /^1 没有记下。.*choices\.json 现在读不出来/); assert.equal(readFileSync(join(folder, "choices.json"), "utf8"), "{"); }
-  assert.match(run("--on"), /^0 /); assert.deepEqual(readChoices(folder), { off: false, skipped: undefined }); assert.match(run(), /^4 .*已经有 9\.6\.0/);
+  // Nobody can tell any more what was turned down, so it stays quiet until the user decides again.
+  put(folder, { "skipped.json": "{" }); assert.match(run(), /^0 .*检查新版关着/); assert.equal(run("--skip", "9.5.0"), "0 9.5.0 不会再提醒了。出了更新的版本才会再说。"); assert.deepEqual(readChoices(folder), { off: false, skipped: "9.5.0" });
+  put(folder, { "skipped.json": "{" }); assert.match(run("--off"), /^0 /); assert.match(run("--on"), /^0 /); assert.deepEqual(readChoices(folder), { off: false }); assert.match(run(), /^4 .*已经有 9\.6\.0/);
   // Two at once, or one without its dashes: nothing is done, and it says so.
   for (const odd of [["--skip", "9.6.0", "--off"], ["--off", "--on"], ["--look", "--off"], ["off"], ["—off"], ["skip", "9.6.0"], ["--off", "9.6.0"], ["--skip", "9.6.0", "9.5.0"]]) assert.match(run(...odd), /^2 没有做。一次只用一个开关/, odd.join(" "));
-  assert.deepEqual(readChoices(folder), { off: false, skipped: undefined });
+  assert.deepEqual(readChoices(folder), { off: false });
 });
 
 test("what the user decides while GitHub is asked is kept", async t => {
-  const home = temporary(), folder = join(home, ".local/share/codex-review/update"), server = createServer(socket => { socket.on("error", () => {}); put(folder, { "choices.json": { off: true } }); socket.destroy(); });
+  const home = temporary(), folder = join(home, ".local/share/codex-review/update"), server = createServer(socket => { socket.on("error", () => {}); put(folder, { "off.json": {}, "skipped.json": { version: "9.9.0" } }); socket.destroy(); });
   await new Promise(done => server.listen(0, "127.0.0.1", done)); t.after(() => server.close());
   const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, NO_PROXY: "", HTTPS_PROXY: `http://127.0.0.1:${server.address().port}` };
-  for (const [action, skipped] of [["--look", undefined], ["--skip", "9.0.0"]]) {
-    put(folder, { "state.json": { looked: 0, latest: "9.0.0" }, "choices.json": {} });
+  for (const action of ["--look", "--skip"]) {
+    rmSync(folder, { recursive: true, force: true }); put(folder, { "state.json": { looked: 0, latest: "9.0.0" } });
     assert.equal(await new Promise(done => spawn(process.execPath, [SCRIPT, action], { env, windowsHide: true, stdio: "ignore" }).on("close", done)), 0);
-    assert.deepEqual(readChoices(folder), { off: true, skipped }, action);
+    assert.deepEqual(readChoices(folder), { off: true, skipped: "9.9.0" }, action);
   }
 });
 
 test("a GitHub that never answers is given up in time, with every program that was started", async t => {
-  const home = temporary(), env = { HOME: home, XDG_CONFIG_HOME: home, NO_PROXY: "", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }, server = createServer();
+  const home = temporary(), env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, NO_PROXY: "", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }, server = createServer();
   const ended = new Promise(done => server.on("connection", socket => { t.after(() => socket.destroy()); socket.on("error", () => {}).on("close", done).resume(); }));
   await new Promise(done => server.listen(0, "127.0.0.1", done)); t.after(() => server.close());
   assert.equal(await output("git", ["ls-remote", `${REPOSITORY}.git`], 5_000, { ...env, HTTPS_PROXY: `http://127.0.0.1:${server.address().port}` }), undefined);

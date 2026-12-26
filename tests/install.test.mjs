@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
@@ -121,8 +122,9 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   assert.doesNotMatch(third.stdout, /开始安装/);
   assert.deepEqual(kept.map(read), chosen);
 
-  // Only with -Replace. The data of both plugins and the option stay.
-  const swapped = channel("-Repair", "-Replace");
+  // Only with -Replace and what the check names for it. The data of both plugins and the option stay.
+  const markIn = seen => / -Repair -Replace (p[0-9a-f]{8})。/.exec(seen.stdout)[1];
+  const swapped = channel("-Repair", "-Replace", markIn(third));
   assert.equal(swapped.status, 0, swapped.stdout + swapped.stderr);
   assert.match(swapped.stdout, /会换成核对过的固定版：Claude 里的 Codex 官方插件（现在用的是你原来装的 1\.0\.5）/);
   assert.match(swapped.stdout.slice(swapped.stdout.indexOf("现在的结果")), /官方插件 1\.0\.6 已打好补丁/);
@@ -140,7 +142,12 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   const untracked = channel("-Repair");
   assert.equal(untracked.status, 0, untracked.stdout + untracked.stderr);
   assert.match(untracked.stdout, /没有装好，里面又有改过的内容，没有改动/); assert.doesNotMatch(untracked.stdout, /开始安装/); assert.ok(existsSync(join(cache, "scripts/extra.mjs")));
-  const fresh = channel("-Repair", "-Replace");
+  // What the user said yes to is that copy, and not one that was changed once more.
+  const extra = join(cache, "scripts/extra.mjs"), late = kept.map(read); writeFileSync(extra, "// more\n");
+  const changed = channel("-Repair", "-Replace", markIn(untracked));
+  assert.equal(changed.status, 2, changed.stdout + changed.stderr); assert.match(changed.stdout, /没有编号 p[0-9a-f]{8}，没有做任何改动/);
+  assert.equal(read(extra), "// more\n"); assert.deepEqual(kept.map(read), late);
+  const fresh = channel("-Repair", "-Replace", markIn(changed));
   assert.match(fresh.stdout.slice(fresh.stdout.indexOf("现在的结果")), /官方插件 1\.0\.6 已打好补丁/);
   assert.ok(!existsSync(join(cache, "scripts/extra.mjs")) && !read(join(cache, "scripts/lib/git.mjs")).includes("// mine")); assert.deepEqual(notes.map(read), ["mine", "mine"]);
 
@@ -151,20 +158,20 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   assert.equal(whole.status, 0, whole.stdout + whole.stderr); assert.ok(existsSync(join(cache, "scripts/lib/git.mjs")));
   assert.match(whole.stdout.slice(whole.stdout.indexOf("现在的结果")), /官方插件 1\.0\.6 已打好补丁/); assert.deepEqual(notes.map(read), ["mine", "mine"]);
 
-  // The folder of this project moves, and a file of the plugin gets lost.
-  const moved = join(run, "moved tool");
-  renameSync(tool, moved); unlinkSync(join(cache, "scripts/codex-companion.mjs"));
+  // The folder of this project moves, and a file of the plugin gets lost. An update was cut off there, and the user brought it to its end by hand.
+  const moved = join(run, "moved tool"), note = join(moved, "pinned/update-unfinished.json"), mark = createHash("sha256").update(readFileSync(join(tool, "RESTORE.md"))).digest("hex");
+  renameSync(tool, moved); writeFileSync(note, JSON.stringify({ from: "1.0.0", to: VERSION, head: "", commit: "", kept: "before-update-1", before: { "RESTORE.md": "x" }, after: { "RESTORE.md": mark } })); unlinkSync(join(cache, "scripts/codex-companion.mjs"));
   const lost = runFrom(moved);
   assert.equal(lost.status, 1, lost.stdout + lost.stderr);
   assert.equal(lost.stdout.match(/\[异常\]/g)?.length, 4, lost.stdout);
   const mended = runFrom(moved, "-Repair");
-  assert.equal(mended.status, 0, mended.stdout + mended.stderr);
+  assert.equal(mended.status, 0, mended.stdout + mended.stderr); assert.ok(!existsSync(note));
   assert.doesNotMatch(mended.stdout.slice(mended.stdout.indexOf("现在的结果")), /\[异常\]/);
   assert.ok(read(join(home, ".codex/config.toml")).includes(join(moved, "pinned")) && !read(join(home, ".codex/config.toml")).includes(tool));
   for (const name of [".claude/CLAUDE.md", ".codex/AGENTS.md"]) assert.ok(read(join(home, name)).includes(join(moved, "check-channel.ps1")) && !read(join(home, name)).includes(tool), name);
   assert.deepEqual(options(), { receivePeerMessages: false }); assert.deepEqual(notes.map(read), ["mine", "mine"]);
 
-  // A newer version comes out. The check says so, and the folder takes it, though it came without the records of Git.
+  // A newer version comes out. The check says so, and the folder takes it, though it came as a ZIP and Git knows nothing of it.
   for (const name of ["check-channel.ps1", "plugin/codex-review/.claude-plugin/plugin.json", "plugin/codex-review/scripts/update-state.mjs"]) writeFileSync(join(hub, name), read(join(hub, name)).replaceAll(VERSION, "9.9.9"));
   publish("9.9.9");
   assert.ok(runFrom(moved).stdout.includes(`[注意] 这个文件夹里的协作通道补丁：这里是 ${VERSION}，GitHub 上已经有 9.9.9。`));
@@ -174,12 +181,15 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   const wanted = / (-Update -To) 1\.2\.0$/m.exec(read(join(moved, "RESTORE.md")).split(/^## 更新$/m)[1])[1].split(" ");
   // The user said yes to one version. What is on its way after it stays out.
   writeFileSync(join(hub, "half-done.txt"), ""); git("add", "."); git("commit", "--quiet", "-m", "next");
-  const rulesNow = [".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), updated = runFrom(moved, ...wanted, "9.9.9"), now = updated.stdout.slice(updated.stdout.indexOf("现在的结果"));
+  const rulesNow = [".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), script = read(join(moved, "check-channel.ps1")), updated = runFrom(moved, ...wanted, "9.9.9"), now = updated.stdout.slice(updated.stdout.indexOf("现在的结果"));
   assert.equal(updated.status, 0, updated.stdout + updated.stderr);
   assert.ok(updated.stdout.includes(`从 ${VERSION} 更新到了 9.9.9`), updated.stdout); assert.match(now, /\[正常\] 这个文件夹里的协作通道补丁：9\.9\.9，是最新的。/); assert.doesNotMatch(now, /\[异常\]/); assert.ok(!existsSync(join(moved, "half-done.txt")));
   assert.match(read(join(home, ".claude/codex-claude-channel/codex-review/scripts/update-state.mjs")), /VERSION = "9\.9\.9"/);
   assert.equal(JSON.parse(read(join(home, ".claude/plugins/installed_plugins.json"))).plugins["codex-review@codex-claude-channel"][0].version, "9.9.9");
-  assert.ok(existsSync(join(moved, ".git"))); assert.deepEqual([".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), rulesNow);
+  assert.deepEqual([".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), rulesNow);
+  // What was there before is kept, for nobody can tell what the user changed in it. Nothing else is left of the update.
+  const extras = readdirSync(join(moved, "pinned")).filter(name => name.includes("update")), [origin] = extras;
+  assert.equal(extras.length, 1, extras.join()); assert.match(origin, /^before-update-/); assert.equal(read(join(moved, "pinned", origin, "check-channel.ps1")), script);
   assert.deepEqual(options(), { receivePeerMessages: false }); assert.deepEqual(notes.map(read), ["mine", "mine"]);
 
   // The commands in RESTORE.md take it all out again, and nothing else.
@@ -191,6 +201,8 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   const removed = spawnSync(join(windows, "System32/WindowsPowerShell/v1.0/powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", removal], { cwd: run, env, encoding: "utf8", windowsHide: true, timeout: 180_000 }), said = removed.stdout + removed.stderr;
   assert.ok(removed.stdout.includes(join(moved, "pinned")), said); assert.match(removed.stdout, /^stock\r?$/m);
   assert.deepEqual(JSON.parse(/\{[^]*?^\}/m.exec(removed.stdout.split(sign)[1])[0]).installed, [], said);
+  // Both apps forget a source that is a folder on this computer, and leave the folder itself alone.
+  for (const [place, name] of [[moved, "pinned/multi-agent-bridge-2.1.1/plugins/multi-agent-bridge/scripts/mcp.mjs"], [home, ".claude/codex-claude-channel/codex-review/scripts/update.mjs"]]) assert.ok(existsSync(join(place, name)), name);
   for (const name of ["scripts/lib/codex.mjs", "scripts/app-server-broker.mjs", "scripts/lib/broker-lifecycle.mjs", "scripts/codex-companion.mjs"]) assert.equal(read(join(cache, name)).replaceAll("\r\n", "\n"), read(join(moved, "pinned/codex-plugin-cc-1.0.6/plugins/codex", name)).replaceAll("\r\n", "\n"), name);
   assert.deepEqual(JSON.parse(read(join(home, ".claude/plugins/installed_plugins.json"))).plugins, {}, said); assert.deepEqual(Object.keys(JSON.parse(read(known))), [], said);
   assert.doesNotMatch(read(settingsFile), /keeveeg|openai-codex|codex-claude-channel/); assert.equal(JSON.parse(read(settingsFile)).theme, "dark");

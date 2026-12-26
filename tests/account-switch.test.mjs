@@ -96,7 +96,7 @@ async function world(t) {
   });
   return {
     auth, login, record, answered,
-    everybody: text => { mkdirSync(join(run, "everybody/OpenAI/Codex"), { recursive: true }); writeFileSync(join(run, "everybody/OpenAI/Codex/config.toml"), text); },
+    everybody: (name, text) => { mkdirSync(join(run, "everybody/OpenAI/Codex"), { recursive: true }); writeFileSync(join(run, "everybody/OpenAI/Codex", name), text); },
     store: line => writeFileSync(join(home, "config.toml"), settings.replace(/^cli_auth_credentials_store.*$/m, () => line)),
     // The very command the /codex: commands run, as its own process each time.
     task: async (...more) => {
@@ -219,8 +219,11 @@ test("a login that cannot be read is never given to a shared service", { timeout
   ]) {
     w.store(store); assert.equal(await w.ensure(), one, store);
   }
-  w.everybody('cli_auth_credentials_store = "keyring"\n'); assert.equal(await w.ensure(), "undefined", "for everybody on this computer");
-  w.everybody('cli_auth_credentials_store = "file"\n'); assert.equal(await w.ensure(), one);
+  // For everybody on this computer, and what its administrator demands whatever anybody else wrote.
+  for (const file of ["config.toml", "requirements.toml"]) {
+    w.everybody(file, 'cli_auth_credentials_store = "keyring"\n'); assert.equal(await w.ensure(), "undefined", file);
+    w.everybody(file, 'cli_auth_credentials_store = "file"\n'); assert.equal(await w.ensure(), one, file);
+  }
   unlinkSync(w.auth);
   assert.equal(w.record().endpoint, one); assert.equal(alive(before.pid), true, "a service that may be working is left alone");
   const lost = await w.task();

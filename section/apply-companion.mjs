@@ -24,7 +24,7 @@ const shipped = new Set([
   "9adc8402872fed083da30eb893adf2d6f83131f7a2ff8faf883ffe3a1e1874a7", // 1.0.0 codex-companion.mjs
   "91f9e1847fb2fa41af32b1275200608c761840cf09a8ee07d232c38ba1040daf", // 1.0.0 lib/broker-lifecycle.mjs
   "087204bfd47d1d429fb6742d4bf3dd725d4baf545b89984c99af55f1a951bed2", // 1.0.1 lib/codex.mjs
-  "fa72d59a3cf65d7193b9bf41548d979305f3c26e82c0e6cab1884063620c5442", // 1.1.0 lib/broker-lifecycle.mjs
+  "7cd379930e3dcf9c13a5084c8965cdc298e16faa2c607d65cfa6e7d245ce3c34", // 1.1.0 lib/broker-lifecycle.mjs
 ]);
 const me = fileURLToPath(import.meta.url);
 // Git settings decide the line endings of a checkout, so a digest ignores them.
@@ -134,7 +134,7 @@ export function renderCommand(original) {
 // its login in the system's credential store instead, where a change would go unnoticed, so
 // then no service is shared at all. An auth.json left from before says nothing in that case.
 const loginHelpers = `// LOCAL REVIEW SECTION. Never give a task to a shared service that holds another login.
-// The login is in auth.json unless config.toml names another place. TOML has many ways to write that
+// The login is in auth.json unless a settings file names another place. TOML has many ways to write that
 // line. Every one but the plain ones counts as another place, which costs time and nothing else.
 function isLoginInFile(config) {
   const escapes = /\\\\(?:\\\\|x([\\dA-Fa-f]{2})|u([\\dA-Fa-f]{4})|U([\\dA-Fa-f]{8}))/g;
@@ -150,8 +150,9 @@ function isLoginInFile(config) {
 function readLogin(env = process.env) {
   const home = env.CODEX_HOME || path.join(os.homedir(), ".codex");
   const file = path.join(home, "auth.json");
-  // The other one holds for everybody on this computer.
-  const configs = [path.join(home, "config.toml"), path.join(process.env.ProgramData || "C:\\\\ProgramData", "OpenAI", "Codex", "config.toml")];
+  // The other two hold for everybody on this computer, and the last one is what its administrator demands.
+  const shared = path.join(process.env.ProgramData || "C:\\\\ProgramData", "OpenAI", "Codex");
+  const configs = [path.join(home, "config.toml"), path.join(shared, "config.toml"), path.join(shared, "requirements.toml")];
   try {
     if (configs.some((config) => fs.existsSync(config) && !isLoginInFile(config))) {
       return null;

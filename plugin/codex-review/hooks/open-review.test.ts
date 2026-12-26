@@ -31,7 +31,7 @@ const world = async ($: any, on: any, { mode = 'auto', files = {}, tools = {}, e
   mock.env(on, { USERPROFILE: 'C:\\Users\\someone', CLAUDE_CODE_ENTRYPOINT: entrypoint })
   for (const [name, value] of Object.entries(files)) put(at(name), value)
   const missing = (path: string) => { throw new Error(`${path} failed: ENOENT`) }
-  on('fs.exists', (_: any, e: any) => ({ value: [...disk.keys()].some(path => path.startsWith(e.path)) }))
+  on('fs.exists', (_: any, e: any) => slow(e.path, { value: [...disk.keys()].some(path => path.startsWith(e.path)) }))
   on('fs.list', (_: any, e: any) => ({
     value: [...disk].filter(([path]) => path.startsWith(`${e.path}\\`)).map(([path, file]) => ({
       name: path.slice(e.path.length + 1), kind: 'file', size: file.text.length, mtimeMs: file.at, isLink: false,
@@ -550,7 +550,7 @@ test('what the user writes first carries the news of a newer version, and nothin
 })
 
 test('a message from the phone counts as the user\'s own', async ($, on) => {
-  const it = await world($, on, { files: { 'update/state.json': known, 'update/choices.json': { off: false, skipped: '8.9.9' } } })
+  const it = await world($, on, { files: { 'update/state.json': known, 'update/skipped.json': { version: '8.9.9' } } })
   await say($, '在路上', { origin: { kind: 'bridge' } })
   expect(it.prompts[0].context).toEqual([NEWS])
 })
@@ -558,11 +558,11 @@ test('a message from the phone counts as the user\'s own', async ($, on) => {
 for (const [why, options] of Object.entries({
   'another conversation or Codex has said it today': { files: { 'update/state.json': known, [`update/${claimOf(1_000_000)}`]: {} } },
   'another conversation is quicker': { files: { 'update/state.json': known }, rival: true },
-  'the user turned that version down': { files: { 'update/state.json': known, 'update/choices.json': { skipped: '9.0.0' } } },
-  'the user switched it off': { files: { 'update/state.json': known, 'update/choices.json': { off: true } } },
-  'the choices make no sense': { files: { 'update/state.json': known, 'update/choices.json': null } },
+  'the user turned that version down': { files: { 'update/state.json': known, 'update/skipped.json': { version: '9.0.0' } } },
+  'the user switched it off': { files: { 'update/state.json': known, 'update/off.json': {} } },
+  'nobody can tell which one was turned down': { files: { 'update/state.json': known, 'update/skipped.json': null } },
   // It is there, and reading it fails.
-  'the choices cannot be read': { files: { 'update/state.json': known, 'update/choices.json.1': {} } },
+  'what was turned down cannot be read': { files: { 'update/state.json': known, 'update/skipped.json.1': {} } },
   'there is no newer version': { files: { 'update/state.json': { looked: 1_000_000, latest: VERSION } } },
   'nobody has looked yet': {},
   'the file makes no sense': { files: { 'update/state.json': null } },
@@ -575,8 +575,8 @@ for (const [why, options] of Object.entries({
   })
 }
 
-for (const stuck of ['update/state.json', 'update/choices.json', 'update/told-']) test(`a disk that does not answer for ${stuck} holds a message back for a second at most, and the next one gets the news`, async ($, on) => {
-  const it = await world($, on, { files: { 'update/state.json': known, 'update/choices.json': {} }, stuck })
+for (const stuck of ['update/state.json', 'update/off.json', 'update/skipped.json', 'update/told-']) test(`a disk that does not answer for ${stuck} holds a message back for a second at most, and the next one gets the news`, async ($, on) => {
+  const it = await world($, on, { files: { 'update/state.json': known }, stuck })
   const sent = say($, '帮我看看')
   await it.clock.advance(900)
   expect(it.prompts.length).toBe(0)
@@ -603,8 +603,8 @@ test('GitHub is asked when nobody did for a day, and not again within the hour',
 
 for (const [why, files] of Object.entries({
   'somebody did today': { 'update/state.json': { looked: 1_000_000 - 86_300_000 } },
-  'the user switched it off': { 'update/choices.json': { off: true } },
-  'the choices cannot be read': { 'update/choices.json.1': {} },
+  'the user switched it off': { 'update/off.json': {} },
+  'what was turned down cannot be read': { 'update/skipped.json.1': {} },
 })) {
   test(`GitHub is left alone when ${why}`, async ($, on) => {
     const it = await world($, on, { files })

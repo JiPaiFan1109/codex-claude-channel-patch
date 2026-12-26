@@ -12,8 +12,8 @@ export function isNewer(one, other) {
   return at !== -1 && a[at] > b[at];
 }
 
-// There are two files in the folder update. state.json holds what GitHub said: `looked`, when it was
-// last asked, `latest`, the newest version there, and `guide`, the page that tells how to update.
+// What GitHub said is in the file state.json of the folder update: `looked`, when it was last asked,
+// `latest`, the newest version there, and `guide`, the page that tells how to update.
 export function stateIn(text) {
   try {
     const { looked, latest, guide } = JSON.parse(text);
@@ -21,15 +21,13 @@ export function stateIn(text) {
   } catch { return {}; }
 }
 
-// choices.json holds what the user decided: `off`, and `skipped`, the version turned down. A look at
-// GitHub never writes that one. When it is there and makes no sense, it may have said that nobody wants
-// to hear of this, so it counts as that, and is not written over by the way.
-export function choicesIn(text) {
-  try {
-    const { off = false, skipped } = JSON.parse(text);
-    if (typeof off === "boolean") return { off, skipped: isPlain(skipped) ? skipped : undefined };
-  } catch { /* See above. */ }
-  return { off: true, isUnclear: true };
+// What the user decided is in two more files, so that neither decision can undo the other, and a look at GitHub
+// writes none of them. While off.json is there, whatever is in it, nobody wants to hear of this. skipped.json names
+// the version that was turned down. When it names none, nobody can tell what the user wanted, so that counts as off.
+export function choicesIn(isOff, skipped) {
+  if (skipped === undefined) return { off: isOff };
+  try { const { version } = JSON.parse(skipped); if (isPlain(version)) return { off: isOff, skipped: version }; } catch { /* See above. */ }
+  return { off: true };
 }
 
 export function isStale(state, choices, now) {

@@ -20,18 +20,18 @@ const NEWER = 4;
 
 // Resolves to what the program printed, or to nothing when it failed or took too long. It never runs in
 // the folder of the project at hand: a git.exe or a .git of somebody else may be lying there.
-export function output(program, args, ms, extra = {}) {
+export function output(program, args, ms, env = process.env) {
   const options = { cwd: homedir(), windowsHide: true };
   return new Promise(resolve => {
     let child;
     // When Windows does not let a program start at all, that is thrown right here.
-    try { child = spawn(program, args, { ...options, env: { ...process.env, ...extra }, stdio: ["ignore", "pipe", "ignore"] }); }
+    try { child = spawn(program, args, { ...options, env, stdio: ["ignore", "pipe", "ignore"] }); }
     catch { return resolve(undefined); }
     let text = "";
     const timer = setTimeout(() => {
       // Git leaves the work to others that would outlive it, so they are ended together.
       const alone = () => child.kill();
-      try { spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { ...options, stdio: "ignore" }).on("error", alone); } catch { alone(); }
+      try { spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { ...options, stdio: "ignore" }).on("error", alone).on("close", alone); } catch { alone(); }
       child.stdout.destroy();
       child.unref();
       resolve(undefined);
@@ -56,26 +56,32 @@ export function newestIn(tags) {
   return versions.reduce((best, version) => !best || isNewer(version, best) ? version : best, undefined);
 }
 
-// Both programs together get this much time.
+// What the user told git about the way to GitHub: a proxy, what a connection has to trust, a mirror. No mirror by SSH
+// or with an account in its address, for those log in.
+const WAY = /^(?:http\.(?:[^=]+\.)?(?:proxy\w*|ssl(?!cert|key|autoclientcert)\w*|schannel\w*|version)|url\.(?:(?:https?|file):\/\/|[a-z]:\/)[^@=]+\.insteadof)$/i;
+export function wayIn(settings) {
+  return settings.split("\0").map(entry => entry.split("\n")).filter(([name]) => WAY.test(name)).flatMap(([name, value = "true"]) => ["-c", `${name}=${value}`]);
+}
+
+// All programs together get this much time.
 export async function findNewest(ms, run = output) {
-  const end = Date.now() + ms;
+  const end = Date.now() + ms, left = () => Math.max(1, end - Date.now());
+  // With --path git also says where a ~ leads, but then it gives up over any setting without a value.
+  const told = (time, ...how) => run("git", ["config", "-z", ...how, "--get-regexp", "^(http|url)\\."], time);
+  const [settings, windows] = await Promise.all([
+    told(ms, "--path").then(found => found ?? told(left())),
+    run("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"], ms)
+  ]);
+  // What it reads here is public, so it goes as nobody. Git would take along every header, cookie and password the
+  // user gave it for GitHub, and could open a window that asks for a login. It finds none of them in a home that is not there.
+  const home = join(homedir(), ".local", "share", "codex-review", "update", "nobody");
+  const alone = { HOME: home, XDG_CONFIG_HOME: home, GIT_DIR: home, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file:http:https", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", GCM_INTERACTIVE: "never" };
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_(?:CONFIG|SSL_CERT|SSL_KEY)/i.test(name) && !(name.toUpperCase() in alone)));
   // Many VPN programs set only the proxy of Windows, and git does not look there. Handed over like
   // this, it still comes after what the user told git.
-  const isTold = Object.keys(process.env).some(name => /^(?:https|all)_proxy$/i.test(name) && process.env[name]);
-  const proxy = isTold ? undefined : proxyIn(await run("reg", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"], ms) ?? "");
-  // Many have told git to go to a mirror when it is sent to GitHub, and that is kept. Others have told it to go there
-  // by SSH, which would log in as them and may ask for a password. That is not allowed here, so the address is then
-  // taken as it is: the longest such rule counts.
-  const place = REPOSITORY.slice(0, REPOSITORY.lastIndexOf("/") + 1);
-  for (const rule of [[], ["-c", `url.${place}.insteadOf=${place}`]]) {
-    const left = end - Date.now();
-    if (left <= 0) break;
-    const tags = await run("git", ["-c", "credential.helper=", ...rule, "ls-remote", "--tags", "--refs", `${REPOSITORY}.git`, "v*"], left, {
-      // It must never open a window that asks for a login: what it reads here is public.
-      GIT_ALLOW_PROTOCOL: "file:http:https", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", GCM_INTERACTIVE: "never", ...proxy && { HTTPS_PROXY: proxy }
-    });
-    if (tags !== undefined) return newestIn(tags);
-  }
+  const isTold = Object.keys(env).some(name => /^(?:https|all)_proxy$/i.test(name) && env[name]), proxy = isTold ? undefined : proxyIn(windows ?? "");
+  const tags = await run("git", [...wayIn(settings ?? ""), "ls-remote", "--tags", "--refs", `${REPOSITORY}.git`, "v*"], left(), { ...env, ...alone, ...proxy && { HTTPS_PROXY: proxy } });
+  return tags === undefined ? undefined : newestIn(tags);
 }
 
 export function readState(folder) {
@@ -83,8 +89,9 @@ export function readState(folder) {
 }
 
 export function readChoices(folder) {
-  try { return choicesIn(readFileSync(join(folder, "choices.json"), "utf8")); }
-  catch (error) { return error.code === "ENOENT" ? {} : choicesIn(); }
+  let skipped;
+  try { skipped = readFileSync(join(folder, "skipped.json"), "utf8"); } catch (error) { if (error.code !== "ENOENT") skipped = ""; }
+  return choicesIn(existsSync(join(folder, "off.json")), skipped);
 }
 
 function write(folder, name, content) {
@@ -114,7 +121,7 @@ function clean(folder, now) {
   for (const name of readdirSync(folder)) {
     try {
       const path = join(folder, name);
-      if (dayIn(name) < dayIn(claimOf(now)) || (/^(?:state|choices)\.json\.\d+$/.test(name) && now - statSync(path).mtimeMs > HOUR_MS)) rmSync(path);
+      if (dayIn(name) < dayIn(claimOf(now)) || (/^(?:state|skipped|off)\.json\.\d+$/.test(name) && now - statSync(path).mtimeMs > HOUR_MS)) rmSync(path);
     } catch { /* Somebody else was faster, or it goes the next time. */ }
   }
 }
@@ -143,16 +150,16 @@ async function main() {
     const named = /^v?(\d{1,4}\.\d{1,4}\.\d{1,4})$/.exec(positionals[0])?.[1];
     if (positionals.length && !named) { console.log("版本号要写成 1.2.0 这样。"); return 2; }
     const latest = named ?? (choices.off ? undefined : await findNewest(10_000) ?? readState(folder).latest);
-    // The user may have decided something else while GitHub was asked.
-    const now = readChoices(folder);
-    if (now.isUnclear) { console.log(`没有记下。${join(folder, "choices.json")} 现在读不出来，过一会儿再来一次。一直这样，就用 --on 或者 --off 重新选。`); return 1; }
     if (!isNewer(latest, VERSION)) { console.log("现在没有要提醒的新版。"); return 0; }
-    write(folder, "choices.json", { ...now, skipped: isNewer(now.skipped, latest) ? now.skipped : latest });
-    console.log(`${latest} 不会再提醒了。${now.off ? "检查新版关着，出了更新的也不会说。" : "出了更新的版本才会再说。"}`);
+    // The user may have decided something else while GitHub was asked.
+    if (!isNewer(readChoices(folder).skipped, latest)) write(folder, "skipped.json", { version: latest });
+    console.log(`${latest} 不会再提醒了。${readChoices(folder).off ? "检查新版关着，出了更新的也不会说。" : "出了更新的版本才会再说。"}`);
     return 0;
   }
   if (values.off || values.on) {
-    write(folder, "choices.json", { off: Boolean(values.off), skipped: choices.skipped });
+    if (values.off) write(folder, "off.json", {}); else rmSync(join(folder, "off.json"), { force: true });
+    // What nobody can read would keep it switched off.
+    if (values.on && readChoices(folder).off) rmSync(join(folder, "skipped.json"), { force: true });
     // Claude runs a copy whose folder goes with the next version. This is where the installer puts one.
     console.log(values.off ? `以后不再检查新版。想恢复时运行：node "${join(home, ".claude", "codex-claude-channel", "codex-review", "scripts", "update.mjs")}" --on` : "已恢复，每天会查一次新版。");
     return 0;
