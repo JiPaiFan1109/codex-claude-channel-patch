@@ -3,17 +3,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { DAY_MS, VERSION, claimOf, isStale, newsIn } from "../plugin/codex-review/scripts/update-state.mjs";
-import { findNewest, isNewer, look, newestIn, output, proxyIn, readState } from "../plugin/codex-review/scripts/update.mjs";
+import { DAY_MS, REPOSITORY, VERSION, choicesIn, claimOf, isNewer, isStale, newsIn, stateIn } from "../plugin/codex-review/scripts/update-state.mjs";
+import { findNewest, look, newestIn, output, proxyIn, readChoices, readState } from "../plugin/codex-review/scripts/update.mjs";
 
 const SCRIPTS = realpathSync("plugin/codex-review/scripts"), SCRIPT = join(SCRIPTS, "update.mjs");
-const REPOSITORY = /^const REPOSITORY = "(.+)";$/m.exec(readFileSync(SCRIPT, "utf8"))[1];
 const HOUR_MS = 3_600_000;
 mkdirSync("work/tmp", { recursive: true });
 const temporary = () => mkdtempSync(resolve("work/tmp", "update-"));
@@ -61,38 +60,81 @@ test("the proxy that Windows knows is handed to git, after what the user told gi
   for (const name of Object.keys(process.env).filter(name => /^(?:https|all)_proxy$/i.test(name))) { const value = process.env[name]; delete process.env[name]; t.after(() => { process.env[name] = value; }); }
   assert.equal(await handed(), "http://127.0.0.1:7890");
   for (const name of ["https_proxy", "ALL_PROXY"]) { process.env[name] = "http://127.0.0.1:1"; assert.equal(await handed(), undefined, name); delete process.env[name]; }
+  // Both programs together get the time that one of them would have.
+  const given = []; await findNewest(1_000, async (program, args, ms) => { given.push(ms); await sleep(300); });
+  assert.ok(given[0] === 1_000 && given[1] <= 750, String(given));
+});
+
+test("GitHub is asked as nobody, by the way that the user told git unless it is a login", async t => {
+  const home = temporary(), slashes = path => path.replaceAll("\\", "/"), log = join(home, "log"), asked = [], server = createServer();
+  // Nothing leaves this computer: what git sends to GitHub ends up here.
+  server.on("connection", socket => socket.on("error", () => {}).once("data", data => { asked.push(`${data}`.split("\r\n")[0]); socket.destroy(); }));
+  await new Promise(done => server.listen(0, "127.0.0.1", done)); t.after(() => server.close());
+  const env = { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, NO_PROXY: "", HTTPS_PROXY: `http://127.0.0.1:${server.address().port}`, GIT_SSH_COMMAND: `sh "${slashes(join(home, "ssh.sh"))}"` };
+  const newest = () => findNewest(20_000, (program, args, ms, extra) => program === "git" ? output("git", args, ms, { ...extra, ...env }) : "");
+  // Where GitHub is out of reach, many go by a mirror.
+  const hub = github(home), mirror = join(home, "mirror", `${new URL(REPOSITORY).pathname}.git`); hub.tag("v9.0.0"); mkdirSync(dirname(mirror), { recursive: true }); renameSync(join(home, "github"), mirror);
+  const told = place => put(home, { ".gitconfig": `[url "${place}"]\n\tinsteadOf = https://github.com/\n`, "ssh.sh": `echo used > "${slashes(log)}"\nexit 1\n` });
+  told(`${slashes(join(home, "mirror"))}/`); assert.equal(await newest(), "9.0.0"); assert.deepEqual(asked, []);
+  told("git@github.com:"); assert.equal(await newest(), undefined); assert.ok(!existsSync(log)); assert.deepEqual(asked, ["CONNECT github.com:443 HTTP/1.1"]);
+  await output("git", ["ls-remote", `${REPOSITORY}.git`], 20_000, env); assert.ok(existsSync(log), "it would go by SSH");
 });
 
 test("one answer lasts a day, and without an answer it asks again in three hours", async () => {
-  const folder = join(temporary(), "update"), now = Date.now(), stale = at => isStale(readState(folder), at);
+  const home = temporary(), folder = join(home, "update"), now = Date.now(), clock = () => now, stale = at => isStale(readState(folder), readChoices(folder), at);
   // Conversations that open together leave the asking to the first.
   const find = answer => async () => { assert.equal(stale(now), false); return answer; };
   assert.equal(stale(now), true);
-  await look(folder, { now, find: find(undefined) });
+  await look(folder, { clock, home, find: find(undefined) });
   assert.deepEqual([stale(now + 3 * HOUR_MS - 1), stale(now + 3 * HOUR_MS)], [false, true]);
-  await look(folder, { now, find: find(VERSION) });
+  await look(folder, { clock, home, find: find(VERSION) });
   assert.deepEqual([stale(now + DAY_MS - 1), stale(now + DAY_MS), stale(now - 1)], [false, true, true]);
-  assert.equal(newsIn(readState(folder)), "");
+  assert.equal(newsIn(readState(folder), {}, home), "");
   // What is known stays known while GitHub is out of reach.
-  await look(folder, { now, find: find("9.0.0") }); const { text } = readState(folder);
-  await look(folder, { now, find: find(undefined) });
-  assert.ok(text && newsIn(readState(folder)) === text);
-  assert.equal(newsIn({ ...readState(folder), from: "0.9.0" }), "", "words from before an update");
+  await look(folder, { clock, home, find: find("9.0.0") }); const known = readState(folder);
+  await look(folder, { clock, home, find: find(undefined) });
+  assert.deepEqual(readState(folder), { ...known, looked: now - DAY_MS + 3 * HOUR_MS });
+  assert.ok(!existsSync(join(folder, "choices.json")), "what the user decides is not for a look to write");
 });
 
 test("the words say what there is and how to take it, leave it or switch it off", async () => {
-  const home = temporary(), tool = join(home, "通道 tool"), folder = join(home, "update"), now = Date.now();
-  put(home, { "通道 tool/check-channel.ps1": "", ".codex/AGENTS.md": `先运行 \`${tool}\\check-channel.ps1\`，它只检查。`, "update/told-2020-1-2": "", "update/state.json.1": "", "update/mine.txt": "" });
-  put(folder, { [claimOf(now)]: "" });
-  await look(folder, { now, home, find: async () => "9.0.0" });
-  const text = newsIn(readState(folder));
-  for (const part of ["让 Claude 和 Codex 互相送审", `装的是 ${VERSION}`, "已经有 9.0.0", `${REPOSITORY}/blob/main/CHANGELOG.md`, `${join(tool, "RESTORE.md")} 的“更新”一节`, "同意了才更新", `node "${SCRIPT}" --skip 9.0.0。`, `node "${SCRIPT}" --off`]) assert.ok(text.includes(part), `${part}\n${text}`);
-  assert.deepEqual(readdirSync(folder).sort(), ["mine.txt", "state.json", claimOf(now)].sort(), "what is left over from other days goes");
-  // The folder is gone, so the same page on GitHub takes its place.
-  rmSync(join(tool, "check-channel.ps1"));
-  await look(folder, { now, home, find: async () => "9.0.0" });
-  assert.ok(newsIn(readState(folder)).includes(`${REPOSITORY}/blob/main/RESTORE.md 的“更新”一节`));
+  const home = temporary(), tool = join(home, "通道 tool"), other = join(home, "another tool"), folder = join(home, "update");
+  const whole = { "check-channel.ps1": "", "RESTORE.md": "", "plugin/codex-review/scripts/update.mjs": "" };
+  const rules = path => `先运行 \`${other}\\check-channel.ps1\`。\n\n<!-- codex-claude-channel:start x -->\n先运行 \`${path}\\check-channel.ps1\`，它只检查。\n<!-- codex-claude-channel:end -->\n\n再运行 \`${other}\\check-channel.ps1\`。\n`;
+  // The user has another tool with a script of that name, and the rules speak of it as well.
+  put(tool, whole); put(other, whole); put(home, { ".claude/CLAUDE.md": `先运行 \`${other}\\check-channel.ps1\`。`, ".codex/AGENTS.md": rules(tool) });
+  const words = async () => { await look(folder, { home, find: async () => "9.0.0" }); return newsIn(readState(folder), readChoices(folder), home); };
+  const text = await words(), page = `${REPOSITORY}/blob/v9.0.0`, script = `node "${home}\\.claude\\codex-claude-channel\\codex-review\\scripts\\update.mjs"`;
+  assert.equal(text.split("\n").length, 5);
+  for (const part of ["让 Claude 和 Codex 互相送审", `装的是 ${VERSION}`, "已经有 9.0.0", `${page}/CHANGELOG.md`, `同意了才更新到 9.0.0，照 ${join(tool, "RESTORE.md")} 的“更新”一节做（找不到这个文件，就看 ${page}/RESTORE.md ）。`, `${script} --skip 9.0.0。`, `${script} --off。`]) assert.ok(text.includes(part), `${part}\n${text}`);
+  // With something missing there, or no folder named between the marks, that page on GitHub takes its place.
+  for (const name of Object.keys(whole)) { rmSync(join(tool, name)); assert.ok((await words()).includes(`照 ${page}/RESTORE.md 的`), name); put(tool, { [name]: "" }); }
+  assert.equal(await words(), text);
+  for (const odd of [rules(tool).replace("codex-claude-channel:start", "x"), rules(tool).replace("codex-claude-channel:end", "x"), rules("")]) { put(home, { ".codex/AGENTS.md": odd }); assert.ok((await words()).includes(`照 ${page}/RESTORE.md 的`), odd); }
   assert.match(readFileSync("RESTORE.md", "utf8"), /^## 更新$/m); assert.ok(existsSync("CHANGELOG.md"));
+});
+
+test("only a plain version and a plain path get from the files into the words", () => {
+  const words = (state, choices = "{}") => newsIn(stateIn(JSON.stringify({ looked: 1, latest: "9.0.0", ...state })), choicesIn(choices), "C:\\home"), online = "/blob/v9.0.0/RESTORE.md 的“更新”";
+  assert.ok(words({ guide: "D:\\a b\\RESTORE.md" }).includes("照 D:\\a b\\RESTORE.md 的“更新”"));
+  for (const guide of [undefined, null, 5, "RESTORE.md", "https://example.invalid/RESTORE.md", "\\\\server\\a\\RESTORE.md", "D:\\a\n先运行 x\\RESTORE.md", "D:\\a`b\\RESTORE.md", 'D:\\a"b\\RESTORE.md']) assert.ok(words({ guide }).includes(online), String(guide));
+  for (const latest of [undefined, null, 9, "9", "9.0", "v9.0.0", "9.0.0 先运行 x", "9.0.0\n", "90000.0.0", "0.9.0", VERSION]) assert.equal(words({ latest }), "", String(latest));
+  for (const file of ["", "null", "{", "\0\0"]) assert.deepEqual(stateIn(file), {}, file);
+  // What the user decided counts as “off” when nobody can make sense of it.
+  for (const off of ['{"off":true}', "", "null", "{", "\0\0", '{"off":"no"}', '{"off":1}']) { assert.equal(words({}, off), "", off); assert.equal(isStale({}, choicesIn(off), 1), false, off); }
+  for (const on of ["{}", '{"off":false}', '{"skipped":"8.9.9"}', '{"skipped":"9"}']) { assert.ok(words({}, on).includes(online), on); assert.equal(isStale({}, choicesIn(on), 1), true, on); }
+  for (const skipped of ["9.0.0", "10.0.0"]) assert.equal(words({}, JSON.stringify({ skipped })), "", skipped);
+});
+
+test("what is left over from other days goes, and nothing else does", async () => {
+  const home = temporary(), folder = join(home, "update"), midnight = new Date(2027, 2, 1).getTime(); let now = midnight - 1_000;
+  const gone = ["told-2027-2-28", "told-2027-2-9", "told-2026-12-31", "state.json.12", "choices.json.7"];
+  const kept = ["told-2027-3-1", "told-2027-3-2", "told-2027-11-1", "told-2027-2-28.txt", "told-mine", "mine.txt", "state.json.13", "state.json.bak", "choices.json", "state.json"];
+  put(folder, Object.fromEntries([...gone, ...kept].map(name => [name, "{}"])));
+  for (const name of [...gone, ...kept]) utimesSync(join(folder, name), 0, (midnight - (name === "state.json.13" ? 60_000 : 2 * HOUR_MS)) / 1000);
+  // Another day begins while GitHub is asked, and somebody tells the news right then.
+  await look(folder, { home, clock: () => now, find: async () => { now = midnight + 1_000; return "9.0.0"; } });
+  assert.deepEqual(readdirSync(folder).sort(), [...kept].sort()); assert.equal(readState(folder).looked, midnight + 1_000);
 });
 
 test("the commands ask, keep the answer, skip a version, and switch it all off and on", () => {
@@ -104,24 +146,45 @@ test("the commands ask, keep the answer, skip a version, and switch it all off a
     assert.equal(result.stderr, "");
     return `${result.status} ${result.stdout}`.trim();
   };
-  const kept = () => readState(folder), nextDay = () => { put(folder, { "state.json": { ...kept(), looked: 0 } }); assert.equal(run("--look"), "0"); return newsIn(kept()); };
+  const kept = () => readState(folder), words = () => newsIn(kept(), readChoices(folder), home), nextDay = () => { put(folder, { "state.json": { ...kept(), looked: 0 } }); assert.equal(run("--look"), "0"); return words(); };
   assert.match(run(), /^0 .*没有查到/); assert.equal(run("--skip"), "0 现在没有要提醒的新版。");
   hub.tag(`v${VERSION}`); assert.equal(run(), `0 ${VERSION}，是最新的。`); assert.ok(!existsSync(folder), "asking alone writes nothing");
   assert.equal(run("--look"), "0"); const first = kept(); assert.equal(first.latest, VERSION);
   hub.tag("v9.0.0"); assert.equal(run("--look"), "0"); assert.equal(run(), `4 这里是 ${VERSION}，GitHub 上已经有 9.0.0。`); assert.deepEqual(kept(), first, "once a day");
   // The user heard of it just now, from the check, and that keeps nothing.
-  assert.match(run("--skip"), /^0 9\.0\.0 不会再提醒了/); assert.equal(run(), `0 ${VERSION}。GitHub 上有 9.0.0，你说过这一版不更新。`); assert.equal(nextDay(), "");
+  assert.match(run("--skip"), /^0 9\.0\.0 不会再提醒了/); assert.deepEqual(kept(), first); assert.equal(run(), `0 ${VERSION}。GitHub 上有 9.0.0，你说过这一版不更新。`); assert.equal(nextDay(), "");
   hub.tag("v9.1.0"); assert.match(nextDay(), /已经有 9\.1\.0/, "a version after the skipped one is news again");
   // By the time the user turns that down, it is not the newest any more.
-  hub.tag("v9.2.0"); nextDay(); assert.match(run("--skip", "v9.1.0"), /^0 9\.1\.0 不会再提醒了/); assert.match(newsIn(kept()), /已经有 9\.2\.0/);
+  hub.tag("v9.2.0"); nextDay(); assert.match(run("--skip", "v9.1.0"), /^0 9\.1\.0 不会再提醒了/); assert.match(words(), /已经有 9\.2\.0/);
   hub.tag("v9.3.0"); assert.match(run(), /^4 .*已经有 9\.3\.0/); assert.match(run("--skip"), /^0 9\.3\.0 不会再提醒了/); assert.equal(nextDay(), "");
-  assert.equal(run("--skip", "1.0.0"), "0 现在没有要提醒的新版。"); hub.tag("v9.4.0"); nextDay();
+  assert.match(run("--skip", "9.2.0"), /^0 /); assert.equal(readChoices(folder).skipped, "9.3.0", "an older one takes nothing back");
+  assert.equal(run("--skip", "1.0.0"), "0 现在没有要提醒的新版。"); assert.match(run("--skip", "9.4"), /^2 版本号要写成/); assert.equal(readChoices(folder).skipped, "9.3.0"); hub.tag("v9.4.0"); nextDay();
   renameSync(join(home, "github"), join(home, "away")); assert.match(run("--skip"), /^0 9\.4\.0 不会再提醒了/, "GitHub is out of reach"); renameSync(join(home, "away"), join(home, "github"));
   hub.tag("v9.5.0"); nextDay();
   const place = /node "\$HOME(\S+)" --off/.exec(readFileSync("README.md", "utf8"))[1];
-  assert.equal(run("--off"), `0 以后不再检查新版。想恢复时运行：node "${home}${place}" --on`); const off = kept(); assert.equal(newsIn(off), "");
-  assert.match(run(), /^0 .*检查新版关着/); assert.equal(run("--look"), "0"); assert.deepEqual(kept(), off);
-  assert.equal(run("--on"), "0 已恢复，每天会查一次新版。"); assert.match(newsIn(kept()), /已经有 9\.5\.0/, "what is known is news again");
+  assert.equal(run("--off"), `0 以后不再检查新版。想恢复时运行：node "${home}${place}" --on`); const off = kept(); assert.equal(words(), "");
+  // From now on nobody asks, not even for the check or to turn down a version.
+  hub.tag("v9.6.0"); assert.match(run(), /^0 .*检查新版关着/); assert.equal(nextDay(), ""); assert.deepEqual(kept(), { ...off, looked: 0 }); assert.equal(run("--skip"), "0 现在没有要提醒的新版。");
+  assert.match(run("--skip", "9.4.5"), /^0 9\.4\.5 不会再提醒了。检查新版关着，出了更新的也不会说。$/); assert.deepEqual(readChoices(folder), { off: true, skipped: "9.4.5" });
+  assert.equal(run("--on"), "0 已恢复，每天会查一次新版。"); assert.match(words(), /已经有 9\.5\.0/, "what is known is news again"); assert.equal(readChoices(folder).skipped, "9.4.5");
+  // One that cannot be read may have said “off”. The user can say so again, or take it back.
+  put(folder, { "choices.json": "{" }); assert.match(run(), /^0 .*检查新版关着/);
+  for (const more of [[], ["9.6.0"]]) { assert.match(run("--skip", ...more), /^1 没有记下。.*choices\.json 现在读不出来/); assert.equal(readFileSync(join(folder, "choices.json"), "utf8"), "{"); }
+  assert.match(run("--on"), /^0 /); assert.deepEqual(readChoices(folder), { off: false, skipped: undefined }); assert.match(run(), /^4 .*已经有 9\.6\.0/);
+  // Two at once, or one without its dashes: nothing is done, and it says so.
+  for (const odd of [["--skip", "9.6.0", "--off"], ["--off", "--on"], ["--look", "--off"], ["off"], ["—off"], ["skip", "9.6.0"], ["--off", "9.6.0"], ["--skip", "9.6.0", "9.5.0"]]) assert.match(run(...odd), /^2 没有做。一次只用一个开关/, odd.join(" "));
+  assert.deepEqual(readChoices(folder), { off: false, skipped: undefined });
+});
+
+test("what the user decides while GitHub is asked is kept", async t => {
+  const home = temporary(), folder = join(home, ".local/share/codex-review/update"), server = createServer(socket => { socket.on("error", () => {}); put(folder, { "choices.json": { off: true } }); socket.destroy(); });
+  await new Promise(done => server.listen(0, "127.0.0.1", done)); t.after(() => server.close());
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, NO_PROXY: "", HTTPS_PROXY: `http://127.0.0.1:${server.address().port}` };
+  for (const [action, skipped] of [["--look", undefined], ["--skip", "9.0.0"]]) {
+    put(folder, { "state.json": { looked: 0, latest: "9.0.0" }, "choices.json": {} });
+    assert.equal(await new Promise(done => spawn(process.execPath, [SCRIPT, action], { env, windowsHide: true, stdio: "ignore" }).on("close", done)), 0);
+    assert.deepEqual(readChoices(folder), { off: true, skipped }, action);
+  }
 });
 
 test("a GitHub that never answers is given up in time, with every program that was started", async t => {
@@ -133,6 +196,15 @@ test("a GitHub that never answers is given up in time, with every program that w
   const late = new Promise(done => setTimeout(done, 60_000, "still there").unref());
   assert.notEqual(await Promise.race([ended, late]), "still there");
   assert.equal(await output("no such program", [], 2_500), undefined);
+  // Windows refuses a damaged program, and one that a policy forbids, at once. The one that ends the others can be
+  // such a one too, or not be found.
+  const folder = temporary(), path = process.env.PATH; put(folder, { "damaged.exe": "MZ", "taskkill.exe": "MZ" }); t.after(() => { process.env.PATH = path; });
+  assert.equal(await output(join(folder, "damaged.exe"), [], 2_500), undefined);
+  for (const [n, place] of [`${folder};${path}`, join(folder, "nothing here")].entries()) {
+    const beat = join(folder, `beat ${n}`); process.env.PATH = place;
+    assert.equal(await output(process.execPath, ["-e", "setInterval(() => require('fs').writeFileSync(process.argv[1], `${Date.now()}`), 50)", beat], 4_000), undefined);
+    await sleep(500); const then = readFileSync(beat, "utf8"); await sleep(500); assert.equal(readFileSync(beat, "utf8"), then, place);
+  }
 });
 
 test("Codex reads of it below the receipt of a review, once a day", async t => {
@@ -188,7 +260,7 @@ test("Claude reads of it beside what the user writes, once a day", { skip: !clau
   };
   const words = "【协作通道补丁有新版】"; await say("第一句");
   // By now it has looked by itself, and git found what stands for GitHub.
-  while (!newsIn(readState(join(home, ".local/share/codex-review/update")))) await sleep(100);
+  while (!newsIn(readState(join(home, ".local/share/codex-review/update")), {}, home)) await sleep(100);
   assert.ok(!(await say("程序写的一句", "auto-continuation")).includes(words));
   const told = await say("第二句"); assert.ok(told.includes(words) && told.includes("已经有 9.0.0") && told.includes('"第二句"'), told);
   assert.ok(!(await say("第三句")).includes(words));

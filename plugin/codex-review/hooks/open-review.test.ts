@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { VERSION, claimOf } from '../scripts/update-state.mjs'
+import { VERSION, claimOf, newsIn } from '../scripts/update-state.mjs'
 
 const HOME = 'C:\\Users\\someone\\.local\\share\\codex-review'
 const at = (name: string) => `${HOME}\\${name.replaceAll('/', '\\')}` // the engine hands hooks such paths
@@ -534,12 +534,13 @@ for (const [why,detail,status,action] of [
   })
 }
 
-const NEWS = '【协作通道补丁有新版】……'
-const known = { looked: 1_000_000, latest: '9.0.0', from: VERSION, text: NEWS }
+const known = { looked: 1_000_000, latest: '9.0.0' }
+const NEWS = newsIn(known, {}, 'C:\\Users\\someone')
 const say = ($: any, text: string, more: any = {}) => $.prompt.submit({ text, origin: { kind: 'composer' }, ...more })
 
 test('what the user writes first carries the news of a newer version, and nothing else does', async ($, on) => {
   const it = await world($, on, { files: { 'update/state.json': known } })
+  expect(NEWS).toMatch(/^【协作通道补丁有新版】[^]*已经有 9\.0\.0/)
   for (const other of [{ origin: { kind: 'sdk' } }, { origin: { kind: 'peer' } }, { origin: { kind: 'plugin', name: 'x' } }, { origin: undefined }, { command: { name: 'review', args: '' } }, { isMeta: true }]) await say($, '不是用户写的', other)
   expect(it.prompts.map(e => e.context)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined])
   await say($, '帮我看看', { context: ['原来就有的'] })
@@ -549,7 +550,7 @@ test('what the user writes first carries the news of a newer version, and nothin
 })
 
 test('a message from the phone counts as the user\'s own', async ($, on) => {
-  const it = await world($, on, { files: { 'update/state.json': known } })
+  const it = await world($, on, { files: { 'update/state.json': known, 'update/choices.json': { off: false, skipped: '8.9.9' } } })
   await say($, '在路上', { origin: { kind: 'bridge' } })
   expect(it.prompts[0].context).toEqual([NEWS])
 })
@@ -557,7 +558,11 @@ test('a message from the phone counts as the user\'s own', async ($, on) => {
 for (const [why, options] of Object.entries({
   'another conversation or Codex has said it today': { files: { 'update/state.json': known, [`update/${claimOf(1_000_000)}`]: {} } },
   'another conversation is quicker': { files: { 'update/state.json': known }, rival: true },
-  'the words are from before an update': { files: { 'update/state.json': { ...known, from: '0.9.0' } } },
+  'the user turned that version down': { files: { 'update/state.json': known, 'update/choices.json': { skipped: '9.0.0' } } },
+  'the user switched it off': { files: { 'update/state.json': known, 'update/choices.json': { off: true } } },
+  'the choices make no sense': { files: { 'update/state.json': known, 'update/choices.json': null } },
+  // It is there, and reading it fails.
+  'the choices cannot be read': { files: { 'update/state.json': known, 'update/choices.json.1': {} } },
   'there is no newer version': { files: { 'update/state.json': { looked: 1_000_000, latest: VERSION } } },
   'nobody has looked yet': {},
   'the file makes no sense': { files: { 'update/state.json': null } },
@@ -570,8 +575,8 @@ for (const [why, options] of Object.entries({
   })
 }
 
-for (const stuck of ['update/state.json', 'update/told-']) test(`a disk that does not answer for ${stuck} holds a message back for a second at most, and the next one gets the news`, async ($, on) => {
-  const it = await world($, on, { files: { 'update/state.json': known }, stuck })
+for (const stuck of ['update/state.json', 'update/choices.json', 'update/told-']) test(`a disk that does not answer for ${stuck} holds a message back for a second at most, and the next one gets the news`, async ($, on) => {
+  const it = await world($, on, { files: { 'update/state.json': known, 'update/choices.json': {} }, stuck })
   const sent = say($, '帮我看看')
   await it.clock.advance(900)
   expect(it.prompts.length).toBe(0)
@@ -596,9 +601,13 @@ test('GitHub is asked when nobody did for a day, and not again within the hour',
   expect(it.runs.length).toBe(2)
 })
 
-for (const [why, state] of Object.entries({ 'somebody did today': { looked: 1_000_000 - 86_300_000 }, 'the user switched it off': { off: true } })) {
+for (const [why, files] of Object.entries({
+  'somebody did today': { 'update/state.json': { looked: 1_000_000 - 86_300_000 } },
+  'the user switched it off': { 'update/choices.json': { off: true } },
+  'the choices cannot be read': { 'update/choices.json.1': {} },
+})) {
   test(`GitHub is left alone when ${why}`, async ($, on) => {
-    const it = await world($, on, { files: { 'update/state.json': state } })
+    const it = await world($, on, { files })
     await it.clock.advance(60_000)
     expect(it.runs).toEqual([])
   })

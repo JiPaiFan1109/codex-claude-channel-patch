@@ -57,15 +57,16 @@ async function world(t) {
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   t.after(() => { server.close(); server.closeAllConnections(); });
   const base = "http://127.0.0.1:" + server.address().port;
-  writeFileSync(join(home, "config.toml"), [
+  const settings = [
     'chatgpt_base_url = "' + base + '/backend-api/"', 'model_provider = "review_local_fixture"', 'model = "review-fixture"', 'web_search = "disabled"',
     'cli_auth_credentials_store = "file"', "[analytics]", "enabled = false", "[model_providers.review_local_fixture]", 'name = "Local static responses"',
     'base_url = "' + base + '/v1"', 'wire_api = "responses"', "request_max_retries = 0", "stream_max_retries = 0", "requires_openai_auth = true", "supports_websockets = false", ""
-  ].join("\n"));
+  ].join("\n");
+  writeFileSync(join(home, "config.toml"), settings);
   const sys = process.env.SystemRoot || "C:\\Windows", env = {};
   for (const [k, v] of Object.entries(process.env)) if (!/KEY|TOKEN|SECRET|PASS|AUTH|PROXY|^CODEX|^CLAUDE|^ANTHROPIC|^OPENAI|^SHELL$|^GIT_|^NODE_/i.test(k)) env[k] = v;
   for (const k of Object.keys(env)) if (/^path$/i.test(k)) delete env[k];
-  Object.assign(env, { USERPROFILE: run, HOME: run, LOCALAPPDATA: run, APPDATA: run, TMP: run, TEMP: run, CODEX_HOME: home, CLAUDE_PLUGIN_DATA: join(run, "data"),
+  Object.assign(env, { USERPROFILE: run, HOME: run, LOCALAPPDATA: run, APPDATA: run, TMP: run, TEMP: run, CODEX_HOME: home, CLAUDE_PLUGIN_DATA: join(run, "data"), ProgramData: join(run, "everybody"),
     CODEX_REFRESH_TOKEN_URL_OVERRIDE: base + "/refresh", HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", NO_PROXY: "127.0.0.1", GIT_CEILING_DIRECTORIES: run,
     PATH: [dirname(cli), dirname(process.execPath), join(sys, "System32"), sys].join(";") });
   let issue = 0;
@@ -95,7 +96,8 @@ async function world(t) {
   });
   return {
     auth, login, record, answered,
-    store: line => writeFileSync(join(home, "config.toml"), readFileSync(join(home, "config.toml"), "utf8").replace(/^.*cli_auth_credentials_store.*$/m, line)),
+    everybody: text => { mkdirSync(join(run, "everybody/OpenAI/Codex"), { recursive: true }); writeFileSync(join(run, "everybody/OpenAI/Codex/config.toml"), text); },
+    store: line => writeFileSync(join(home, "config.toml"), settings.replace(/^cli_auth_credentials_store.*$/m, () => line)),
     // The very command the /codex: commands run, as its own process each time.
     task: async (...more) => {
       const seen = answered.length, r = await node([join(root, "scripts/codex-companion.mjs"), "task", ...more, "fixture"]);
@@ -204,10 +206,21 @@ test("a login that cannot be read is never given to a shared service", { timeout
   }
   // The login is in the system's credential store, and auth.json is a leftover that names somebody else.
   w.login("old");
-  for (const store of ['cli_auth_credentials_store = "keyring"', "cli_auth_credentials_store='auto'", '"cli_auth_credentials_store" = "keyring"']) {
+  for (const store of [
+    'cli_auth_credentials_store = "keyring"', "cli_auth_credentials_store='auto'", '"cli_auth_credentials_store" = "keyring"',
+    'cli_auth_credentials_store = """keyring"""', "cli_auth_credentials_store = '''auto'''", 'cli_auth_credentials_store = """\nkeyring"""',
+    '"cli_auth_credentials\\u005Fstore" = "keyring"', '"cli_auth_credentials\\U0000005Fstore" = "keyring"', 'approval_policy = "never"\r\ncli_auth_credentials_store = "keyring" # was "file"\r\n'
+  ]) {
     w.store(store); assert.equal(await w.ensure(), "undefined", store);
   }
-  w.store('cli_auth_credentials_store = "file"'); assert.equal(await w.ensure(), one);
+  for (const store of [
+    'cli_auth_credentials_store = "file"', "'cli_auth_credentials_store'='file'", 'approval_policy = "never"\r\ncli_auth_credentials_store = "file" # not "keyring"\r\n',
+    '# cli_auth_credentials_store = "keyring"', "[projects.'D:\\U20261225\\x']\ntrust_level = 'trusted'", '[projects."C:\\\\Users\\\\someone"]\ntrust_level = "trusted"'
+  ]) {
+    w.store(store); assert.equal(await w.ensure(), one, store);
+  }
+  w.everybody('cli_auth_credentials_store = "keyring"\n'); assert.equal(await w.ensure(), "undefined", "for everybody on this computer");
+  w.everybody('cli_auth_credentials_store = "file"\n'); assert.equal(await w.ensure(), one);
   unlinkSync(w.auth);
   assert.equal(w.record().endpoint, one); assert.equal(alive(before.pid), true, "a service that may be working is left alone");
   const lost = await w.task();

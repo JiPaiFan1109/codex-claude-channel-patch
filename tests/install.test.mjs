@@ -7,13 +7,16 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { VERSION } from "../plugin/codex-review/scripts/update-state.mjs";
 
 const cli = process.env.REVIEW_TEST_CLI, claudeCli = process.env.REVIEW_TEST_INSTALL, windows = process.env.SystemRoot;
 const skip = !claudeCli && "set REVIEW_TEST_INSTALL to the path of claude.exe to run it";
 const read = path => existsSync(path) ? readFileSync(path, "utf8") : "";
 const real = [".claude/settings.json", ".claude/CLAUDE.md", ".claude/plugins/installed_plugins.json", ".claude/plugins/known_marketplaces.json", ".codex/config.toml", ".codex/AGENTS.md"].map(name => join(homedir(), name));
+// The apps write settings of their own there whenever they are open. An install that went astray would leave the
+// name of its folder, or change how often these plugins and their sources are named.
+const traces = run => real.map(path => [read(path).includes(basename(run)), (read(path).match(/codex-claude-channel|keeveeg|openai-codex/g) ?? []).length]);
 
 // Node 22 can exit in a recursive cpSync on Windows.
 function copy(from, to) {
@@ -25,7 +28,7 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   assert.ok(cli && existsSync(cli), "set REVIEW_TEST_CLI to the codex.exe of the Codex desktop app");
   mkdirSync("work/tmp", { recursive: true });
   const run = mkdtempSync(resolve("work/tmp", "install-")), home = join(run, "some one"), tool = join(run, "通道 tool");
-  for (const name of [".gitattributes", "check-channel.ps1", "plugin", "section", "shim", "rules"]) {
+  for (const name of [".gitattributes", "check-channel.ps1", "RESTORE.md", "plugin", "section", "shim", "rules"]) {
     if (existsSync(name)) statSync(name).isDirectory() ? copy(name, join(tool, name)) : (mkdirSync(tool, { recursive: true }), cpSync(name, join(tool, name)));
   }
   // The profile of the test has no desktop app, so this stands for the Codex it bundles.
@@ -51,7 +54,7 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   const runFrom = (place, ...args) => spawnSync(join(windows, "System32/WindowsPowerShell/v1.0/powershell.exe"),
     ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(place, "check-channel.ps1"), ...args], { cwd: run, env, encoding: "utf8", windowsHide: true, timeout: 300_000 });
   const channel = (...args) => runFrom(tool, ...args);
-  const before = real.map(read);
+  const before = traces(run);
   const settingsFile = join(home, ".claude/settings.json");
 
   // Two copies of the extension would open every review twice, so it installs nothing next to another one.
@@ -164,10 +167,16 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   // A newer version comes out. The check says so, and the folder takes it, though it came without the records of Git.
   for (const name of ["check-channel.ps1", "plugin/codex-review/.claude-plugin/plugin.json", "plugin/codex-review/scripts/update-state.mjs"]) writeFileSync(join(hub, name), read(join(hub, name)).replaceAll(VERSION, "9.9.9"));
   publish("9.9.9");
-  assert.ok(runFrom(moved).stdout.includes(`[注意] 协作通道补丁的版本：这里是 ${VERSION}，GitHub 上已经有 9.9.9。`));
-  const rulesNow = [".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), updated = runFrom(moved, "-Update"), now = updated.stdout.slice(updated.stdout.indexOf("现在的结果"));
+  assert.ok(runFrom(moved).stdout.includes(`[注意] 这个文件夹里的协作通道补丁：这里是 ${VERSION}，GitHub 上已经有 9.9.9。`));
+  // The extension asks, and its words lead to this folder and to the very command that is run next.
+  const updater = join(home, ".claude/codex-claude-channel/codex-review/scripts/update.mjs"), update = (...args) => spawnSync("node", [updater, ...args], { cwd: run, env, encoding: "utf8", windowsHide: true, timeout: 120_000 });
+  assert.equal(update("--look").status, 0); assert.deepEqual(JSON.parse(read(join(home, ".local/share/codex-review/update/state.json"))).guide, join(moved, "RESTORE.md"));
+  const wanted = / (-Update -To) 1\.2\.0$/m.exec(read(join(moved, "RESTORE.md")).split(/^## 更新$/m)[1])[1].split(" ");
+  // The user said yes to one version. What is on its way after it stays out.
+  writeFileSync(join(hub, "half-done.txt"), ""); git("add", "."); git("commit", "--quiet", "-m", "next");
+  const rulesNow = [".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), updated = runFrom(moved, ...wanted, "9.9.9"), now = updated.stdout.slice(updated.stdout.indexOf("现在的结果"));
   assert.equal(updated.status, 0, updated.stdout + updated.stderr);
-  assert.ok(updated.stdout.includes(`从 ${VERSION} 更新到了 9.9.9`), updated.stdout); assert.match(now, /\[正常\] 协作通道补丁的版本：9\.9\.9，是最新的。/); assert.doesNotMatch(now, /\[异常\]/);
+  assert.ok(updated.stdout.includes(`从 ${VERSION} 更新到了 9.9.9`), updated.stdout); assert.match(now, /\[正常\] 这个文件夹里的协作通道补丁：9\.9\.9，是最新的。/); assert.doesNotMatch(now, /\[异常\]/); assert.ok(!existsSync(join(moved, "half-done.txt")));
   assert.match(read(join(home, ".claude/codex-claude-channel/codex-review/scripts/update-state.mjs")), /VERSION = "9\.9\.9"/);
   assert.equal(JSON.parse(read(join(home, ".claude/plugins/installed_plugins.json"))).plugins["codex-review@codex-claude-channel"][0].version, "9.9.9");
   assert.ok(existsSync(join(moved, ".git"))); assert.deepEqual([".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), rulesNow);
@@ -187,5 +196,5 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   assert.doesNotMatch(read(settingsFile), /keeveeg|openai-codex|codex-claude-channel/); assert.equal(JSON.parse(read(settingsFile)).theme, "dark");
   assert.doesNotMatch(read(theirs), /keeveeg/); assert.match(read(theirs), /mine@elsewhere/);
   assert.deepEqual(notes.map(read), ["mine", "mine"]);
-  assert.deepEqual(real.map(read), before, "the real settings changed");
+  assert.deepEqual(traces(run), before, "the real settings changed");
 });

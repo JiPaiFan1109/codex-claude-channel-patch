@@ -24,6 +24,7 @@ const shipped = new Set([
   "9adc8402872fed083da30eb893adf2d6f83131f7a2ff8faf883ffe3a1e1874a7", // 1.0.0 codex-companion.mjs
   "91f9e1847fb2fa41af32b1275200608c761840cf09a8ee07d232c38ba1040daf", // 1.0.0 lib/broker-lifecycle.mjs
   "087204bfd47d1d429fb6742d4bf3dd725d4baf545b89984c99af55f1a951bed2", // 1.0.1 lib/codex.mjs
+  "fa72d59a3cf65d7193b9bf41548d979305f3c26e82c0e6cab1884063620c5442", // 1.1.0 lib/broker-lifecycle.mjs
 ]);
 const me = fileURLToPath(import.meta.url);
 // Git settings decide the line endings of a checkout, so a digest ignores them.
@@ -133,13 +134,26 @@ export function renderCommand(original) {
 // its login in the system's credential store instead, where a change would go unnoticed, so
 // then no service is shared at all. An auth.json left from before says nothing in that case.
 const loginHelpers = `// LOCAL REVIEW SECTION. Never give a task to a shared service that holds another login.
+// The login is in auth.json unless config.toml names another place. TOML has many ways to write that
+// line. Every one but the plain ones counts as another place, which costs time and nothing else.
+function isLoginInFile(config) {
+  const escapes = /\\\\(?:\\\\|x([\\dA-Fa-f]{2})|u([\\dA-Fa-f]{4})|U([\\dA-Fa-f]{8}))/g;
+  const text = fs.readFileSync(config, "utf8").replace(escapes, (all, ...codes) => {
+    // Between single quotes it can be part of a path as well, and then more than any character has.
+    const code = Number.parseInt(codes.slice(0, 3).find(Boolean), 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+  });
+  const plain = /^\\s*(["']?)cli_auth_credentials_store\\1\\s*=\\s*(["'])file\\2\\s*(?:#.*)?$/;
+  return text.split(/\\r?\\n/).every((line) => !line.includes("cli_auth_credentials_store") || /^\\s*#/.test(line) || plain.test(line));
+}
+
 function readLogin(env = process.env) {
   const home = env.CODEX_HOME || path.join(os.homedir(), ".codex");
   const file = path.join(home, "auth.json");
-  const config = path.join(home, "config.toml");
+  // The other one holds for everybody on this computer.
+  const configs = [path.join(home, "config.toml"), path.join(process.env.ProgramData || "C:\\\\ProgramData", "OpenAI", "Codex", "config.toml")];
   try {
-    const store = fs.existsSync(config) && /^\\s*["']?cli_auth_credentials_store["']?\\s*=\\s*["'](\\w+)/m.exec(fs.readFileSync(config, "utf8"));
-    if (store && store[1] !== "file") {
+    if (configs.some((config) => fs.existsSync(config) && !isLoginInFile(config))) {
       return null;
     }
     const { tokens, OPENAI_API_KEY: key } = JSON.parse(fs.readFileSync(file, "utf8"));

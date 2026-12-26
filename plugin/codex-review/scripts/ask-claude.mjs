@@ -15,7 +15,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { claimOf, isStale, newsIn } from "./update-state.mjs";
-import { look, readState } from "./update.mjs";
+import { look, readChoices, readState } from "./update.mjs";
 
 export const TIMES = Object.freeze({
   look: 250,
@@ -200,8 +200,8 @@ export function report({ status, title, reason, isAuto, section, registryWarning
 }
 
 // Codex passes on what this script prints, so the user hears of a newer version there as well.
-export function newsFor(folder, now = Date.now()) {
-  const text = newsIn(readState(folder));
+export function newsFor(folder, home, now = Date.now()) {
+  const text = newsIn(readState(folder), readChoices(folder), home);
   return text && claim(join(folder, claimOf(now))) ? text : "";
 }
 
@@ -262,7 +262,7 @@ async function main() {
   const cwd = isAtDesk ? desk : folder;
   // The extension asks GitHub every day. Only when it did not, this does, beside the request.
   const update = join(own, "update");
-  const asked = isStale(readState(update), Date.now()) && look(update, { ms: 6_000 }).catch(() => {});
+  const asked = isStale(readState(update), readChoices(update), Date.now()) && look(update, { ms: 6_000 }).catch(() => {});
   const result = await ask(
     { folder, cwd, title: titleOf(folder), text, background: BACKGROUND, isNew: values.new === true, useSection: true },
     { folder: requests, launch: openLink }
@@ -276,7 +276,7 @@ async function main() {
   }
   console.log(message);
   await asked;
-  const news = newsFor(update);
+  const news = newsFor(update, home);
   if (news) console.log(`\n${news}`);
   return code;
 }

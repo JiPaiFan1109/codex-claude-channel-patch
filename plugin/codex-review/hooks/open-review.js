@@ -4,7 +4,7 @@
 // message to the one it already has. The claiming conversation itself is left alone.
 //
 // It also sees to it that the user hears of a newer version of this project, see newsFor.
-import { VERSION, claimOf, isStale, newsIn } from "../scripts/update-state.mjs";
+import { VERSION, choicesIn, claimOf, isStale, newsIn, stateIn } from "../scripts/update-state.mjs";
 
 const POLL_MS = 1_500;
 const YIELD_MS = 4_000; // a conversation in auto mode goes first: its review needs no clicks
@@ -373,8 +373,10 @@ async function poll($, state) {
   }
 }
 
+// What GitHub said last, and what the user decided. When that cannot be read, nobody is asked or told.
 async function updateState($, home) {
-  try { return JSON.parse(await $.fs.read(`${home}/update/state.json`)) ?? {}; } catch { return {}; }
+  const choices = `${home}/update/choices.json`, state = await $.fs.read(`${home}/update/state.json`).catch(() => "");
+  return [stateIn(state), await $.fs.exists(choices) ? choicesIn(await $.fs.read(choices)) : {}];
 }
 
 // GitHub is asked once a day, by a script and beside everything else here.
@@ -382,13 +384,13 @@ async function lookForUpdate($, state) {
   const now = await $.clock.now();
   if (now < state.nextLook) return;
   state.nextLook = now + HOUR_MS;
-  if (!isStale(await updateState($, state.home), now)) return;
+  if (!isStale(...await updateState($, state.home), now)) return;
   await $.process.run(["node", `${$.plugin.root}/scripts/update.mjs`, "--look"], { timeoutMs: 60_000 });
 }
 
 // The first conversation the user writes in that day gets the news, next to what the user wrote.
-async function newsFor($, home, expired) {
-  const text = newsIn(await updateState($, home));
+async function newsFor($, { home, profile }, expired) {
+  const text = newsIn(...await updateState($, home), profile);
   if (!text || expired()) return "";
   const turn = `${home}/update/${claimOf(await $.clock.now())}`, claim = await $.fs.write(turn, "{}", { ifVersion: 0 });
   if (claim?.isSet && expired()) await $.fs.remove(turn); // Too late for this message, so the next one gets it.
@@ -402,11 +404,12 @@ function isFromUser(event) {
 }
 
 export function register(on) {
-  const state = { home: "", timer: null, isPolling: false, failed: new Set(), nextLook: 0 };
+  const state = { home: "", profile: "", timer: null, isPolling: false, failed: new Set(), nextLook: 0 };
   on("session.start", async ($, event, next) => {
     const result = await next(event);
     const profile = await $.env.get("USERPROFILE");
     if (state.timer || !profile || await $.env.get("CLAUDE_CODE_ENTRYPOINT") !== "claude-desktop") return result;
+    state.profile = profile;
     state.home = `${profile}/.local/share/codex-review`;
     state.timer = $.clock.every(POLL_MS, async () => {
       void lookForUpdate($, state).catch(() => { /* It looks again in an hour. */ });
@@ -417,7 +420,7 @@ export function register(on) {
     return result;
   });
   on("prompt.submit", async ($, event, next) => {
-    const news = state.home && isFromUser(event) ? await optional($, expired => newsFor($, state.home, expired), "", 1_000) : "";
+    const news = state.home && isFromUser(event) ? await optional($, expired => newsFor($, state, expired), "", 1_000) : "";
     return next(news ? { ...event, context: [...(event.context ?? []), news] } : event);
   });
 }

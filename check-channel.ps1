@@ -7,8 +7,10 @@ param(
   # 和 -Repair 一起用：把你原来装的别的版本或来源的插件，换成本项目核对过的固定版。
   # 检查结果里写着可以这样换的才会换，插件的数据文件夹会留下。
   [switch]$Replace,
-  # 先把这个文件夹更新到 GitHub 上的最新版，再安装或修复。
+  # 先把这个文件夹更新到 GitHub 上发布的最新一版，再安装或修复。
   [switch]$Update,
+  # 和 -Update 一起用：只更新到用户同意的这一版，例如 -To 1.2.0。
+  [string]$To,
   # 只把两个第三方插件的固定版本下载到 pinned 文件夹，不改任何设置。
   [switch]$DownloadOnly
 )
@@ -37,6 +39,7 @@ $Upstream = @(
     From = 'plugins\codex'; Plugin = 'plugins\codex'; Digest = 'cb3a05de135aa4be0c8b6f244bb86cb2266fe2b321f15d1332a53143f9f02cba' }
 )
 $Repository = 'https://github.com/JiPaiFan1109/codex-claude-channel-patch.git'
+$Manifest = 'plugin/codex-review/.claude-plugin/plugin.json' # Names the version. An update looks for it here, so it never moves.
 $OpenerSource = Join-Path $Here 'plugin'
 $Adapter = Join-Path $Here 'section\apply-companion.mjs'
 $Sidebar = Join-Path $Here 'section\check-codex.mjs'
@@ -88,6 +91,12 @@ $ClaudePlugins = @{
 
 #region Files
 
+# Whether a file or folder is there and of any use. Windows does not let this account look into some folders of
+# another one. Test-Path ends everything with an error then, and this says no.
+function Test-There([string]$Path, [string]$Kind = 'Any') {
+  return ($Kind -ne 'Container' -and [IO.File]::Exists($Path)) -or ($Kind -ne 'Leaf' -and [IO.Directory]::Exists($Path))
+}
+
 function Read-Text([string]$Path) {
   if (Test-Path -LiteralPath $Path -PathType Leaf) { return [IO.File]::ReadAllText($Path) }
   return ''
@@ -134,7 +143,7 @@ function Test-SamePath([string]$Left, [string]$Right) {
 # Relative path -> hash of every file, without the markers Claude keeps beside a plugin.
 function Get-TreeHash([string]$Root) {
   $map = @{}
-  if (!$Root -or !(Test-Path -LiteralPath $Root -PathType Container)) { return $map }
+  if (!(Test-There $Root 'Container')) { return $map }
   $base = (Get-Item -LiteralPath $Root).FullName.TrimEnd('\')
   $sha = [Security.Cryptography.SHA256]::Create() # Get-FileHash takes seconds for as many files.
   foreach ($file in [IO.Directory]::EnumerateFiles($base, '*', 'AllDirectories')) {
@@ -192,7 +201,8 @@ function Set-RuleBlock([string]$Text, [string]$Block) {
   $found = [regex]::Match($Text, $RuleBlock)
   if ($found.Success) { return $Text.Remove($found.Index, $found.Length).Insert($found.Index, $new) }
   if ([string]::IsNullOrWhiteSpace($Text)) { return $new + $newline }
-  return $Text.TrimEnd() + $newline + $newline + $new + $newline
+  # With an empty line before it. What was there stays as it was, to the last space.
+  return $Text + $(if ($Text[-1] -eq "`n") { $newline } else { $newline + $newline }) + $new + $newline
 }
 
 # The rules name this folder. After it is moved they would lead to the old place.
@@ -294,12 +304,12 @@ function Invoke-Program([string]$Path, [string[]]$Arguments, [int]$Seconds = 120
   } finally { $process.Dispose() }
 }
 
-# GitHub is often out of reach for a moment. What a try that was cut off left in Folder goes first.
-function Invoke-Online([string]$Path, [string[]]$Arguments, [int]$Seconds, [string]$Folder = '') {
+# GitHub is often out of reach for a moment. What a try that was cut off left behind goes first.
+function Invoke-Online([string]$Path, [string[]]$Arguments, [int]$Seconds, [string]$Rest = '') {
   foreach ($wait in 3, 8, 0) {
     $result = Invoke-Program $Path $Arguments $Seconds
     if ($result.Code -eq 0 -or !$wait) { return $result }
-    if ($Folder -and (Test-Path -LiteralPath $Folder)) { Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($Rest -and (Test-Path -LiteralPath $Rest)) { Remove-Item -LiteralPath $Rest -Recurse -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds $wait
   }
 }
@@ -314,14 +324,23 @@ function New-Result([string]$Id, [string]$Name, [string]$State, [string]$Detail,
   [pscustomobject]@{ Id = $Id; Name = $Name; State = $State; Detail = $Detail; Advice = $Advice; CanReplace = $CanReplace; Patch = $Patch }
 }
 
-# Whether this project registered a plugin source in Claude, wherever its folder was at the time.
+# Whether this project registered a folder as a plugin source, wherever its own folder was at the time.
+# The end of a path is no proof, for the user can have a folder of that name. It counts when nothing is
+# there any more, or when it lies in another copy of this project.
+function Test-OwnFolder([string]$Place, [string]$Own, [string]$End) {
+  if (Test-SamePath $Place $Own) { return $true }
+  $path = $Place.Replace('/', '\').Replace('\\?\', '').TrimEnd('\')
+  if ($path -notlike "*$End") { return $false }
+  try { return !(Test-Path -LiteralPath $path) -or (Test-Path -LiteralPath "$path\..\..\check-channel.ps1" -PathType Leaf) } catch { return $false }
+}
+
 function Test-OwnSource([string]$Id, $Origin) {
   $kind = Get-Value $Origin 'source'
-  $path = ([string](Get-Value $Origin 'path')).Replace('/', '\').TrimEnd('\')
+  $path = [string](Get-Value $Origin 'path')
   switch ($Id) {
-    'claude-bridge' { return $kind -eq 'directory' -and $path -like '*\pinned\multi-agent-bridge-2.1.1' }
+    'claude-bridge' { return $kind -eq 'directory' -and (Test-OwnFolder $path $BridgeSource '\pinned\multi-agent-bridge-2.1.1') }
     'claude-official' { return $kind -eq 'github' -and (Get-Value $Origin 'repo') -eq 'openai/codex-plugin-cc' -and (Get-Value $Origin 'ref') -eq 'v1.0.6' }
-    'opener' { return $kind -eq 'directory' -and $path -like '*\codex-claude-channel' }
+    'opener' { return $kind -eq 'directory' -and (Test-OwnFolder $path $LocalPlugins '\.claude\codex-claude-channel') }
   }
 }
 
@@ -341,7 +360,7 @@ function Get-ProjectNote([string]$Key) {
   if (!$record) { return '' }
   $place = [string](Get-Value $record 'projectPath')
   if (!$place) { return "$Key 装在某个项目里，那一份要在那个项目里卸。" }
-  if (Test-Path -LiteralPath $place) { return "$Key 装在项目 $place 里，那一份要在那里卸。" }
+  if (Test-There $place) { return "$Key 装在项目 $place 里，那一份要在那里卸。" }
   return "$Key 装在项目 $place 里，现在找不到这个文件夹。已经删掉的话，让 Claude 在原来的位置建一个同名的空文件夹，在里面卸掉它，再把空文件夹删掉。"
 }
 
@@ -364,7 +383,7 @@ function Get-PatchState([string]$Node) {
 function Test-Source([string]$Market) {
   $entry = Get-Value (Read-Json $Known) $Market
   $copy = [string](Get-Value $entry 'installLocation')
-  return (Get-Value $entry 'source') -and (!$copy -or (Test-Path -LiteralPath $copy))
+  return (Get-Value $entry 'source') -and (!$copy -or (Test-There $copy))
 }
 
 # Whether Claude loads a plugin for every project: it needs a record, a source that is still there
@@ -374,7 +393,7 @@ function Test-Loads([string]$Key) {
   $origin = Get-Value (Read-Json $Known) @(($Key -split '@')[1], 'source')
   $places = @([string](Get-Value $record 'installPath')) + @(if ((Get-Value $origin 'source') -eq 'directory') { [string](Get-Value $origin 'path') })
   # Counted, for a path that is missing is an empty text, and that alone would pass for nothing found.
-  return (Test-Source ($Key -split '@')[1]) -and !@($places | Where-Object { !$_ -or !(Test-Path -LiteralPath $_ -PathType Container) }).Count
+  return (Test-Source ($Key -split '@')[1]) -and !@($places | Where-Object { !$_ -or !(Test-There $_ 'Container') }).Count
 }
 
 # Whether a plugin only shares the name of the extension. It has to bring no hooks either, in its
@@ -384,7 +403,7 @@ function Test-Stranger([string]$Key) {
   $records = @(Get-Value (Read-Json $Installed) 'plugins', $Key | Where-Object { $_ })
   return $records.Count -and !@($records | Where-Object {
       $place = [string](Get-Value $_ 'installPath')
-      !$place -or !(Test-Path -LiteralPath $place -PathType Container) -or (Get-Value $_ 'entryDeclarations', 'hooks') -or
+      !$place -or !(Test-There $place 'Container') -or (Get-Value $_ 'entryDeclarations', 'hooks') -or
       (Test-Path -LiteralPath "$place\scripts\ask-claude.mjs") -or (Test-Path -LiteralPath "$place\hooks") -or (Get-Value (Read-Json "$place\.claude-plugin\plugin.json") 'hooks')
     }).Count
 }
@@ -428,7 +447,7 @@ function Test-ClaudePlugin([string]$Id, [string]$Node, [string]$Unread = '') {
   if ($twin -and $record -and $isOn -eq $true) { return New-Result "$Id-kept" $item.Name '注意' "和 $twin 同时开着，没有改动" '两份可能互相影响，让 Claude 关掉其中一份。' }
   if ($twin) {
     $places = @(Get-Value $plugins $twin | Where-Object { (Get-Value $_ 'scope') -eq 'user' } | ForEach-Object { "$(Get-Value $_ 'installPath')\$($item.Needed)" })
-    $isOther = $Id -eq 'claude-official' -and !($places | Where-Object { Test-Path -LiteralPath $_ })
+    $isOther = $Id -eq 'claude-official' -and !($places | Where-Object { Test-There $_ })
     return New-Result "$Id-kept" $item.Name '注意' "已经装着 $twin，没有另装一份" $(if ($isOther) { '它只是名字相同，不是 OpenAI 的官方插件。' + $loss + '想装官方的，先卸掉它，再安装一次。' } else { '这个来源没有核对过，一般也能用。' })
   }
   if ($isOn -eq $false) { return New-Result "$Id-user" $item.Name $stuck '装过，但被关掉了，没有改动' ($loss + '要用的话，告诉 Claude：“打开插件 {0}”。' -f $item.Key) }
@@ -447,9 +466,9 @@ function Test-ClaudePlugin([string]$Id, [string]$Node, [string]$Unread = '') {
   $isOwn = if ($origins) { !($origins | Where-Object { !(Test-OwnSource $Id $_) }) } else { !$record -or ($item.Stock -and $isSame) }
   # Claude runs a plugin registered from a folder out of that folder, not out of its cache.
   if ($isOwn -and $origin -and $item.Folder) { $path = "$(Get-Value $origin 'path')\$($item.Folder)" }
-  $isThere = !$Unread -and $record -and (Test-Source $market) -and $isOn -eq $true -and $path -and (Test-Path -LiteralPath "$path\$($item.Needed)" -PathType Leaf)
+  $isThere = !$Unread -and $record -and (Test-Source $market) -and $isOn -eq $true -and $path -and (Test-There "$path\$($item.Needed)" 'Leaf')
   # Installing the official plugin again replaces its files, so also one that does not load is looked into.
-  $isInside = $Id -eq 'claude-official' -and $record -and $isSame -and $path -and (Test-Path -LiteralPath $path -PathType Container)
+  $isInside = $Id -eq 'claude-official' -and $record -and $isSame -and $path -and (Test-There $path 'Container')
   $patch = if ($isInside -and $Node) { Get-PatchState $Node } else { '' }
 
   if (!$isOwn -or $patch -ceq 'different' -or ($Id -eq 'claude-official' -and $record -and !$isSame)) {
@@ -473,7 +492,9 @@ function Test-ClaudePlugin([string]$Id, [string]$Node, [string]$Unread = '') {
     elseif ($Unread) { "Claude 读不了它，文件可能少了或者坏了（$Unread）" }
     elseif (!$isThere) { '没有启用，或者插件文件不见了' }
     elseif ($patch -ceq 'incomplete') { '少了一些文件' }
-    elseif ($item.Stock -and !(Test-SameTree $item.Stock $path)) { '内容和这个工具文件夹里的不一样，可能被改过，或者工具更新过' }
+    elseif ($item.Stock -and !(Test-SameTree $item.Stock $path)) {
+      if ($Id -eq 'opener' -and $version -cne $item.Version) { "装着的是 $version，这个文件夹里是 $($item.Version)" } else { '内容和这个工具文件夹里的不一样，可能被改过，或者工具更新过' }
+    }
   if (!$fault) { return New-Result $Id $item.Name '正常' "固定版 $($item.Version)" '' $false $patch }
   # The bridge is registered from the same folder once more, which takes nothing away from the others.
   # The extension comes with a new folder, and the official plugin with a new copy of its source.
@@ -528,6 +549,15 @@ function Test-Loaded([string]$Id, [string]$Node) {
 
 function Test-Upstream($Item, [string]$Folder = $Item.Folder) { (Get-TreeDigest $Folder) -ceq $Item.Digest }
 
+# Plugins that somebody added to a downloaded folder. They run from there, so it cannot be downloaded again.
+function Get-Added($Item) {
+  $names = @(Get-ChildItem -LiteralPath (Join-Path $Item.Folder 'plugins') -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object Name)
+  foreach ($catalog in '.claude-plugin\marketplace.json', '.agents\plugins\marketplace.json') {
+    $names += @(Get-Value (Read-Json (Join-Path $Item.Folder $catalog)) 'plugins' | ForEach-Object { [string](Get-Value $_ 'name') })
+  }
+  $names | Where-Object { $_ -and $_ -ne (Split-Path $Item.Plugin -Leaf) } | Select-Object -Unique
+}
+
 # The plugins and plugin sources in config.toml, read by Codex itself. $null when that fails.
 function Get-CodexSettings([string]$Node) {
   $cli = Get-Program 'codex'
@@ -562,7 +592,7 @@ function Test-CodexBridge($Settings) {
   $place = [string](Get-Value $source 'source')
   $shared = @(Get-CodexShared $Settings)
   $isSame = Test-SameTree $BridgePlugin $CodexBridge
-  $isOwn = if ($source) { (Get-Value $source 'type') -eq 'local' -and $place.Replace('/', '\').TrimEnd('\') -like '*\pinned\multi-agent-bridge-2.1.1' } else { !$isOn -or $isSame }
+  $isOwn = if ($source) { (Get-Value $source 'type') -eq 'local' -and (Test-OwnFolder $place $BridgeSource '\pinned\multi-agent-bridge-2.1.1') } else { !$isOn -or $isSame }
   if (!$isOwn) {
     $advice = Get-ReplaceAdvice $shared
     if (!$isOn -or !(Test-CodexFiles $Bridge)) { return New-Result 'codex-bridge-user' $name '异常' '登记过别的来源，但插件没有装好，没有改动' $advice (!$shared) }
@@ -583,13 +613,29 @@ function Get-CodexShared($Settings) {
   Get-Keys (Get-Value $Settings 'plugins') | Where-Object { $_ -like '*@keeveeg' -and $_ -cne $Bridge }
 }
 
-# Whether GitHub has a newer version. Not knowing it is no fault: everything here works without.
+# Where the original files are when an update of an unpacked ZIP was cut off, for old and new ones are mixed
+# here then. Once this folder says that it is another version, somebody has put it right by hand.
+function Get-Unfinished {
+  $was, $name = (Read-Text (Join-Path $Pinned 'update-unfinished.txt')) -split "`n"
+  if ($name -and "$(Get-Value (Read-Json (Join-Path $Here $Manifest)) 'version')" -ceq $was -and (Test-Path -LiteralPath (Join-Path $Pinned $name))) { return Join-Path $Pinned $name }
+}
+
+# Whether GitHub has a newer version than this folder. Not knowing it is no fault: everything here works
+# without. But a script that cannot run is one, for the extension comes from here too.
 function Test-Version([string]$Node) {
-  $name = '协作通道补丁的版本'
+  $name = '这个文件夹里的协作通道补丁'
+  $mine = $ClaudePlugins['opener'].Version
+  $origin = Get-Unfinished
+  if ($origin) { return New-Result 'version-user' $name '异常' "$mine，但是上次更新没有换完，里面新旧混在一起，没有改动。原来的文件都在 $origin" '再更新一次就会换完：双击“更新.cmd”，或者对 Claude 或 Codex 说：“更新协作通道补丁。”' }
   $seen = if ($Node) { Invoke-Program $Node @((Join-Path $OpenerSource 'codex-review\scripts\update.mjs')) 30 }
   if ($seen.Code -eq 4) { return New-Result 'version' $name '注意' $seen.Text '双击“更新.cmd”，或者对 Claude 或 Codex 说：“更新协作通道补丁。”' }
   if ($seen.Code -eq 0 -and $seen.Text) { return New-Result 'version' $name '正常' $seen.Text }
-  return New-Result 'version' $name '正常' "$($ClaudePlugins['opener'].Version)。没有查 GitHub 上有没有更新的"
+  if ($seen -and $seen.Code -ne -1) {
+    $lines = @($seen.Text -split '\r?\n')
+    $why = @(@($lines -cmatch '^\w*Error\b|没有做成') + $lines)[0]
+    return New-Result 'version-user' $name '异常' "$mine，但是里面的脚本运行不了，文件可能不完整，没有改动" "请重新下载整个项目，再来一次。它说的是：$why"
+  }
+  return New-Result 'version' $name '正常' "$mine。没有查 GitHub 上有没有更新的"
 }
 
 # Whether the extension runs in an open conversation and finds its section in Claude's sidebar.
@@ -652,6 +698,9 @@ function Test-Desk {
   return New-Result 'desk' $name '注意' '还没有被 Claude 信任，审核新项目时会停在提示上' ('在 Claude 的 Code 页新开一个对话，文件夹选 {0}，弹出提示时点“信任”。' -f $Desk)
 }
 
+# What an app sees that is opened from the desktop. This script can have more, from whoever runs it.
+function Get-WindowsVariable([string]$Name) { 'User', 'Machine' | ForEach-Object { [Environment]::GetEnvironmentVariable($Name, $_) } | Where-Object { $_ } | Select-Object -First 1 }
+
 # What older versions of the bridge left behind. It refuses to work while their records lie beside
 # its own. But someone may have kept that folder in use on purpose, by a variable or a link: such a
 # folder is never moved, and the bridge's own code says whether it can work that way.
@@ -660,7 +709,15 @@ function Test-OldData([string]$Node) {
   $found = @($OldData | Where-Object { Test-Path -LiteralPath $_ })
   $variables = 'MULTI_AGENT_BRIDGE_STATE_DIR', 'CLAUDE_CODEX_BRIDGE_STATE_DIR', 'CODEX_CLAUDE_BRIDGE_STATE_DIR'
   # One set after this window was opened counts too: the apps will see it.
-  foreach ($one in $variables) { if (![Environment]::GetEnvironmentVariable($one)) { [Environment]::SetEnvironmentVariable($one, [Environment]::GetEnvironmentVariable($one, 'User')) } }
+  foreach ($one in $variables) { if (![Environment]::GetEnvironmentVariable($one)) { [Environment]::SetEnvironmentVariable($one, (Get-WindowsVariable $one)) } }
+  # Claude hands on what its settings name, to this script as well. Codex does not see that: it goes by Windows, or by the usual place.
+  $own = Get-Value (Read-Json $ClaudeSettings) 'env'
+  $apart = @($variables | Where-Object {
+      $one, $other = (Get-Value $own $_), [string](Get-WindowsVariable $_) | ForEach-Object { if ($_) { $_ } else { $BridgeData } }
+      $null -ne (Get-Value $own $_) -and !(Test-SamePath $one $other)
+    })
+  if ($apart) { return New-Result 'old-user' $name '异常' "Claude 的 settings.json 里用 $($apart -join '、') 指定了桥接插件的数据位置，Codex 用的不是那里，两边对不上，没有改动" '两边都用默认位置的话，告诉 Claude：“把 settings.json 的 env 里这个变量去掉”。想用指定的位置，就把同样的变量也设成 Windows 的用户环境变量。再来一次。' }
+  foreach ($one in $variables) { if ((Get-Value $own $one) -and ![Environment]::GetEnvironmentVariable($one)) { [Environment]::SetEnvironmentVariable($one, (Get-Value $own $one)) } }
   $set = @($variables | Where-Object { [Environment]::GetEnvironmentVariable($_) })
   if (!$found -and !$set) { return New-Result 'old' $name '正常' '没有' }
   $isChosen = $set -or ($found + $BridgeData | Where-Object { (Get-Item -LiteralPath $_ -Force -ErrorAction SilentlyContinue).LinkType })
@@ -687,7 +744,9 @@ function Test-Rules {
   $torn = @($files | Where-Object { $null -eq $_.Block } | ForEach-Object { $_.Path })
   if ($torn) { return New-Result 'rules-user' $name '异常' "$($torn -join ' 和 ') 里，这个工具写的开头和结尾标记对不上，没有改动" '告诉 Claude：“把协作通道补丁写的那一节连同 codex-claude-channel 标记删掉，别的内容不动”，再安装一次。' }
   # A section of that name outside the marks was written by the user, or by another tool.
-  $heading = "(?m)^#{1,6}[ \t]+$([regex]::Escape($Section))[ \t]*\r?$"
+  # Markdown has a few ways to write a heading: moved in a little, closed with #, underlined, in bold.
+  $title = '[*_`]*' + [regex]::Escape($Section) + '[*_`]*[ \t]*'
+  $heading = "(?m)^ {0,3}(?:#{1,6}[ \t]+$title#*[ \t]*|$title\r?\n {0,3}(?:=+|-+)[ \t]*)\r?$"
   $theirs = @($files | Where-Object { [regex]::Replace($_.Text, $RuleBlock, '') -match $heading } | ForEach-Object { $_.Path })
   if ($theirs) { return New-Result 'rules-user' $name '异常' ('{0} 里已经有另一套“{1}”，没有改动' -f ($theirs -join ' 和 '), $Section) '它不是这个工具写的。想用这个工具的规则，先把原来那一节改个标题或者删掉，再安装一次。' }
   $mute = @($files | Where-Object { $_.Block -and !(Test-SendCommand $_.Block) } | ForEach-Object { $_.Path })
@@ -702,16 +761,20 @@ function Test-Rules {
 
 function Test-Channel {
   $node = Get-Program 'node'
+  $version = if ($node) { (Invoke-Program $node @('--version') 20).Text } else { '' }
+  $isFit = $version -match '^v(\d+)\.' -and [int]$Matches[1] -ge 20
   # GitHub is asked once, also when this runs again after a repair.
-  if (!$script:Newest) { $script:Newest = Test-Version $node }
+  if (!$script:Newest) { $script:Newest = Test-Version $(if ($isFit) { $node }) }
   $script:Newest
 
-  $version = if ($node) { (Invoke-Program $node @('--version') 20).Text } else { '' }
-  if ($version -match '^v(\d+)\.' -and [int]$Matches[1] -ge 20) { New-Result 'node' 'Node 运行环境' '正常' $version }
+  if ($isFit) { New-Result 'node' 'Node 运行环境' '正常' $version }
   else { New-Result 'node' 'Node 运行环境' '异常' $(if ($version) { "版本太旧：$version" } else { '找不到 node' }) '安装 Node.js 20 或更高的长期支持版（https://nodejs.org），再重启 Claude 和 Codex。Codex 自带的那一份不算，Claude 用不到它。' }
 
-  $absent = @($Upstream | Where-Object { !(Test-Upstream $_) } | ForEach-Object Repo)
-  if ($absent) { New-Result 'pinned' '第三方插件的固定版本' '异常' "还没有下载，或者内容和核对过的不一样：$($absent -join '、')" } else { New-Result 'pinned' '第三方插件的固定版本' '正常' '都在 pinned 文件夹里' }
+  $odd = @($Upstream | Where-Object { !(Test-Upstream $_) })
+  $added = @($odd | ForEach-Object { Get-Added $_ })
+  if ($added) { New-Result 'pinned-user' '第三方插件的固定版本' '异常' "pinned 文件夹里另外加了别的插件（$($added -join '、')），重新下载会让它们用不了，没有改动" '告诉 Claude：“把 pinned 里我自己加的插件移到别的文件夹，从那里重新登记，原来那里的两份 marketplace.json 里也去掉它”，再安装一次。用不着的可以直接删掉，清单里同样要去掉。' }
+  elseif ($odd) { New-Result 'pinned' '第三方插件的固定版本' '异常' "还没有下载，或者内容和核对过的不一样：$(@($odd | ForEach-Object Repo) -join '、')" }
+  else { New-Result 'pinned' '第三方插件的固定版本' '正常' '都在 pinned 文件夹里' }
 
   $codex = Get-CodexSettings $node
   if ($codex) { Test-CodexBridge $codex }
@@ -787,7 +850,16 @@ function Get-Blocker($Results, [bool]$MayReplace) {
 # What was only just written can still be held by a virus scanner, which lets go after a moment.
 function Move-Written([string]$From, [string]$To) {
   for ($try = 1; ; $try++) {
-    try { Move-Item -LiteralPath $From -Destination $To; return } catch { if ($try -ge 5) { throw } }
+    try {
+      # A file takes the place of another in one go, or that one stays as it is. One that is read-only would always stay.
+      # Not every disk can do that, and some programs let others write to the file they have open, but not replace it.
+      if (Test-Path -LiteralPath $To -PathType Leaf) {
+        [IO.File]::SetAttributes($To, 'Normal')
+        try { [IO.File]::Replace($From, $To, [NullString]::Value) } catch { [IO.File]::Copy($From, $To, $true) }
+      }
+      else { Move-Item -LiteralPath $From -Destination $To }
+      return
+    } catch { if ($try -ge 5) { throw } }
     Start-Sleep -Seconds 1
   }
 }
@@ -819,16 +891,31 @@ function Save-Upstream($Item) {
 }
 
 function Save-AllUpstream {
-  foreach ($item in $Upstream) {
-    if (Test-Upstream $item) { continue }
+  $odd = @($Upstream | Where-Object { !(Test-Upstream $_) })
+  $added = @($odd | ForEach-Object { Get-Added $_ })
+  if ($added) { throw "pinned 文件夹里另外加了别的插件（$($added -join '、')），重新下载会让它们用不了，没有动。先把它们移到别的文件夹" }
+  foreach ($item in $odd) {
     Write-Host "  下载 $($item.Repo) $($item.Tag)…" -ForegroundColor Cyan
     Save-Upstream $item
   }
 }
 
-# Brings this folder to the newest version. One that came as a ZIP becomes a clone by it. Git can tell
-# what the user changed in a clone, and that is never overwritten. In a ZIP nobody can, so the old files are kept.
-function Update-Folder {
+# The released version to update to: the one the user said yes to, or else the newest. Only a tag like
+# v1.2.0 is a release. What else lies on the main branch may not be ready.
+function Get-Release([string]$Git, [string]$Wanted) {
+  $seen = Invoke-Online $Git @('ls-remote', '--tags', '--refs', $Repository, 'v*') 60
+  if ($seen.Code -ne 0) { throw "从 GitHub 查版本没有查成。网络不通的话，过一会儿再来一次。Git 说的是：$($seen.Text)" }
+  $all = @([regex]::Matches($seen.Text, '(?m)^[0-9a-f]{40,64}\trefs/tags/v(\d{1,4}\.\d{1,4}\.\d{1,4})\r?$') | ForEach-Object { $_.Groups[1].Value })
+  if (!$all) { throw 'GitHub 上还没有发布过版本' }
+  if (!$Wanted) { return $all | Sort-Object { [version]$_ } | Select-Object -Last 1 }
+  if ($Wanted -notin $all) { throw "GitHub 上没有发布过 $Wanted" }
+  return $Wanted
+}
+
+# Brings this folder to a released version, and says whether that changed anything in it. Git can tell
+# what the user changed in a clone, and that is never overwritten. In an unpacked ZIP nobody can, so the
+# old files are kept. When a file cannot be written, the ones before it go back.
+function Update-Folder([string]$Wanted) {
   $git = Get-Program 'git'
   if (!$git) { throw '找不到 Git，请从 https://git-scm.com 安装。Codex 自带的那一份不算' }
   $env:GIT_TERMINAL_PROMPT = '0'; $env:GCM_INTERACTIVE = 'never' # What is fetched here is public, so nobody has to log in.
@@ -837,33 +924,128 @@ function Update-Folder {
     $proxy = [Net.WebRequest]::GetSystemWebProxy().GetProxy('https://github.com')
     if ($proxy -and $proxy.Host -ne 'github.com') { $env:HTTPS_PROXY = $proxy.AbsoluteUri.TrimEnd('/') }
   }
-  $manifest = Join-Path $OpenerSource 'codex-review\.claude-plugin\plugin.json'
-  $before = Get-Value (Read-Json $manifest) 'version'
-  $failure = '从 GitHub 取最新版没有成功。网络不通的话，过一会儿再来一次。Git 说的是'
-  if (Test-Path -LiteralPath (Join-Path $Here '.git')) {
-    # Git doubts a folder that another account of Windows made, so it is told that this one is meant.
-    $own = '-c', "safe.directory=$($Here.Replace('\', '/'))", '-c', 'core.quotepath=false', '-c', 'core.safecrlf=false'
-    $changed = Invoke-Program $git ($own + @('diff', '--name-only', '--diff-filter=a', 'HEAD')) 60
-    if ($changed.Code -ne 0) { throw "Git 读不了这个文件夹：$($changed.Text)" }
-    $place = $Here.Replace('\', '/').Replace("'", "''")
-    if ($changed.Text) { throw "这个文件夹里有文件被改过，更新会盖掉它们，所以没有动：$($changed.Text -split '\r?\n' -join '、')。不要这些改动的话，运行 git -c safe.directory='$place' -C '$place' checkout HEAD -- . 还原，再来一次" }
-    # Named in full, this works wherever the folder was cloned from and whichever version is checked out.
-    $result = Invoke-Online $git ($own + @('pull', '--quiet', '--ff-only', $Repository, 'main')) 300
-    if ($result.Code -ne 0) { throw "${failure}：$($result.Text)" }
-  } else {
-    $new = Join-Path $Pinned "update-$Stamp"; $old = Join-Path $Pinned "before-update-$Stamp"
-    try {
-      $result = Invoke-Online $git @('-c', 'core.longpaths=true', 'clone', '--quiet', $Repository, $new) 300 $new
-      if ($result.Code -ne 0) { throw "${failure}：$($result.Text)" }
-      $null = New-Item -ItemType Directory -Path $old -Force
-      Get-ChildItem -LiteralPath $Here -Force | Where-Object Name -notin 'pinned', 'work' | Copy-Item -Destination $old -Recurse -Force
-      # The records of Git come last: without them, a copy that was cut off is simply made again.
-      Get-ChildItem -LiteralPath $new -Force | Sort-Object { $_.Name -eq '.git' } | Copy-Item -Destination $Here -Recurse -Force
-    } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue } }
-    Write-Host "  原来的文件留在 $old" -ForegroundColor Cyan
+  $version = Get-Release $git $Wanted
+  $before = Get-Value (Read-Json (Join-Path $Here $Manifest)) 'version'
+  if (Test-Path -LiteralPath (Join-Path $Here '.git')) { $isNew = Update-Clone $git $version }
+  else { $isNew = [version]$version -gt [version]$before; if ($isNew) { Update-Unpacked $git $version $before } }
+  $after = Get-Value (Read-Json (Join-Path $Here $Manifest)) 'version'
+  Write-Host $(if ($isNew) { "从 $before 更新到了 $after，接着安装。" }
+    elseif ($after -ceq $version) { "这个文件夹里已经是 $version，没有换文件。接着看装得对不对。" }
+    else { "这个文件夹里是 $after，不用换成 $version。接着看装得对不对。" }) -ForegroundColor Green
+  return $isNew
+}
+
+function Update-Clone([string]$Git, [string]$Version) {
+  # Git doubts a folder that another account of Windows made, so it is told that this one is meant. Its own
+  # settings and hooks count then too. Whoever could write those could write this script as well.
+  $place = $Here.Replace('\', '/')
+  $own = '-c', "safe.directory=$place", '-c', 'core.quotepath=false', '-c', 'core.safecrlf=false'
+  # The names of files come with a zero behind each. What Git has to remark besides comes after the last one.
+  $list = { param([string[]]$What)
+    $seen = Invoke-Program $Git ($own + @('diff', '-z', '--name-only', '--no-renames') + $What) 60
+    if ($seen.Code -ne 0) { throw "Git 读不了这个文件夹：$($seen.Text)" }
+    $seen.Text.Substring(0, $seen.Text.LastIndexOf([char]0) + 1) -split [char]0 | Where-Object { $_ }
   }
-  $after = Get-Value (Read-Json $manifest) 'version'
-  Write-Host $(if ($after -ceq $before) { "已经是最新的 $after。接着看装得对不对。" } else { "从 $before 更新到了 $after，接着安装。" }) -ForegroundColor Green
+  # What lies in the folder and what was set aside for the next commit can differ from each other.
+  $change = { @(& $list '--diff-filter=a', 'HEAD') + @(& $list '--cached', '--diff-filter=a', 'HEAD') | Select-Object -Unique }
+
+  # A clone can hold the last commit alone, and nobody can tell from that which is ahead. So all its history
+  # comes along. Git locks such a clone for that, and the lock stays behind when it is cut off.
+  $all = @(if (Test-Path -LiteralPath (Join-Path $Here '.git\shallow')) { '--depth=2147483647' })
+  $got = Invoke-Online $Git ($own + @('fetch', '--quiet', '--no-tags') + $all + @($Repository, "refs/tags/v$Version")) 300 (Join-Path $Here '.git\shallow.lock')
+  if ($got.Code -ne 0) { throw "从 GitHub 取 $Version 没有取成。网络不通的话，过一会儿再来一次。Git 说的是：$($got.Text)" }
+  $commit = [regex]::Match((Invoke-Program $Git ($own + @('rev-parse', '--verify', '--quiet', 'FETCH_HEAD^{commit}')) 60).Text, '^[0-9a-f]{40,64}').Value
+  $written = (Invoke-Program $Git ($own + @('show', "${commit}:$Manifest")) 60).Text
+  if (!$commit -or [regex]::Match($written, '"version":\s*"([^"]*)"').Groups[1].Value -cne $Version) { throw "GitHub 上标着 $Version 的那一版，里面写的不是这个版本号，没有使用" }
+  # Which of the two is ahead. Git calls this folder up to date as well when it has commits of the user's on top.
+  $isIn = { param($One, $Other)
+    $seen = Invoke-Program $Git ($own + @('merge-base', '--is-ancestor', $One, $Other)) 60
+    if ($seen.Code -notin 0, 1) { throw "Git 读不了这个文件夹：$($seen.Text)" }
+    $seen.Code -eq 0
+  }
+  if (& $isIn $commit 'HEAD') {
+    if (!(& $isIn 'HEAD' $commit)) { Write-Host "  这个文件夹里除了 $Version，后面还有别的提交，都没有动。接着装的是文件夹里现有的内容。" -ForegroundColor Yellow }
+    return $false
+  }
+  if (!(& $isIn 'HEAD' $commit)) { throw "这个文件夹和 GitHub 上的 $Version 接不上，多半是里面有你自己的提交，所以没有动" }
+
+  $changed = @(& $change)
+  if ($changed) {
+    $quoted = @($place) + $changed | ForEach-Object { "'$($_.Replace("'", "''"))'" }
+    throw "这个文件夹里有文件被改过，更新会盖掉它们，所以没有动：$($changed -join '、')。不要这些改动的话，运行 git -c safe.directory=$($quoted[0]) -C $($quoted[0]) checkout HEAD -- $($quoted[1..$changed.Count] -join ' ') 还原，再来一次"
+  }
+  # Files of the user's that the new version has as well. Git would overwrite the ones it was told to ignore.
+  $added = @(& $list '--diff-filter=A', 'HEAD', $commit)
+  $theirs = @($added | Where-Object { Test-Path -LiteralPath (Join-Path $Here $_) })
+  if ($theirs) { throw "新版里也有同名的文件，更新会盖掉你的，所以没有动：$($theirs -join '、')。把它们改个名字或者移到别处，再来一次" }
+
+  $merged = Invoke-Program $Git ($own + @('merge', '--quiet', '--ff-only', '--no-overwrite-ignore', $commit)) 120
+  if ($merged.Code -eq 0) { return $true }
+  # Git stops at a file that is in use and leaves the ones before it changed.
+  $half = @(& $change)
+  if ($half) { $null = Invoke-Program $Git ($own + @('checkout', 'HEAD', '--') + $half) 60 }
+  foreach ($name in $added) { Remove-Item -LiteralPath (Join-Path $Here $name) -Force -ErrorAction SilentlyContinue }
+  # It can have noted the new files already. The next update would take that for files the user deleted.
+  if ($added) { $null = Invoke-Program $Git ($own + @('reset', '--quiet', 'HEAD', '--') + $added) 60 }
+  Assert-PutBack (@(& $change) + @($added | Where-Object { Test-Path -LiteralPath (Join-Path $Here $_) })) $merged.Text
+}
+
+function Update-Unpacked([string]$Git, [string]$Version, [string]$Before) {
+  $new = Join-Path $Pinned "update-$Stamp-$PID"; $old = Join-Path $Pinned "before-update-$Stamp-$PID"
+  # Cut off the last time, this folder is a mixture already, and what the user had is in the copy from then.
+  $mark = Join-Path $Pinned 'update-unfinished.txt'; $first = Get-Unfinished; $origin = if ($first) { $first } else { $old }
+  $isKept = $isCut = $false
+  try {
+    $long = '-c', 'core.longpaths=true'
+    $got = Invoke-Online $Git ($long + @('clone', '--quiet', '--no-checkout', $Repository, $new)) 300 $new
+    if ($got.Code -eq 0) { $got = Invoke-Program $Git ($long + @('-c', "safe.directory=$($new.Replace('\', '/'))", '-C', $new, 'reset', '--quiet', '--hard', "refs/tags/v$Version")) 60 }
+    if ($got.Code -ne 0) { throw "从 GitHub 取 $Version 没有取成。网络不通的话，过一会儿再来一次。Git 说的是：$($got.Text)" }
+    if ((Get-Value (Read-Json (Join-Path $new $Manifest)) 'version') -cne $Version) { throw "GitHub 上标着 $Version 的那一版，里面写的不是这个版本号，没有使用" }
+    $null = New-Item -ItemType Directory -Path $old -Force
+    Get-ChildItem -LiteralPath $Here -Force | Where-Object Name -notin 'pinned', 'work' | Copy-Item -Destination $old -Recurse -Force
+    # The file with the version comes last. So this folder counts as the old version until it is complete, and
+    # until just before that it is the old script that updates it again: the new one may ask for a file that is not there yet.
+    $names = @([IO.Directory]::EnumerateFiles($new, '*', 'AllDirectories') | ForEach-Object { $_.Substring($new.Length + 1).Replace('\', '/') } | Where-Object { !$_.StartsWith('.git/') } | Sort-Object { $_ -eq $Manifest }, { $_ -eq 'check-channel.ps1' }, { $_ })
+    $done = @()
+    if (!$first) { [IO.File]::WriteAllText($mark, "$Before`n$(Split-Path $old -Leaf)") }
+    $isKept = $isCut = $true # Ctrl+C can come at any moment from here on. It runs the finally below, but no catch.
+    try {
+      foreach ($name in $names) {
+        $null = New-Item -ItemType Directory -Path (Split-Path (Join-Path $Here $name) -Parent) -Force
+        Move-Written (Join-Path $new $name) (Join-Path $Here $name)
+        $done += $name
+      }
+    } catch {
+      $why = "${name}：$($_.Exception.GetBaseException().Message)"
+      # The one it stopped at is most often as it was. It can be gone as well, or written half-way. One that nobody may read is as it was.
+      try { if (!(Test-Path -LiteralPath (Join-Path $Here $name)) -or (Read-Text (Join-Path $Here $name)) -cne (Read-Text (Join-Path $old $name))) { $done += $name } } catch { }
+      $left = @(foreach ($name in $done) {
+          $now = Join-Path $Here $name; $was = Join-Path $old $name
+          try { if (Test-Path -LiteralPath $was) { Copy-Item -LiteralPath $was -Destination $now -Force } elseif (Test-Path -LiteralPath $now) { Remove-Item -LiteralPath $now -Force } } catch { $name }
+        })
+      $isKept = [bool]$left; $isCut = $false
+      if (!$left -and !$first) { Remove-Item -LiteralPath $mark -Force -ErrorAction SilentlyContinue }
+      Assert-PutBack $left $why "，原来的都在 $origin" ([bool]$first)
+    }
+    $isCut = $false
+    Remove-Item -LiteralPath $mark -Force -ErrorAction SilentlyContinue
+    # Without the records of Git the folder is complete too, and is updated like this once more.
+    try { Move-Written (Join-Path $new '.git') (Join-Path $Here '.git') } catch { }
+  } finally {
+    foreach ($folder in @($new) + @(if (!$isKept) { $old })) { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue } }
+    if ($isCut) { Write-Host "  还没有换完，文件夹里新旧混在一起。原来的文件都在 $origin。再更新一次就会换完" -ForegroundColor Yellow }
+  }
+  # What one that was cut off had downloaded is of no use any more.
+  Get-ChildItem -LiteralPath $Pinned -Directory | Where-Object Name -match '^update-\d{8}-\d{6}-\d+$' | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+  Write-Host ("  原来的文件留在 $origin" + $(if ($first) { "。上次没有换完，这次更新之前的样子留在 $old" })) -ForegroundColor Cyan
+}
+
+# Ends an update that stopped half-way, and says what is left of it.
+function Assert-PutBack([string[]]$Left, [string]$Why, [string]$Where = '', [bool]$WasMixed = $false) {
+  $why = "换文件的时候停下了：$($Why.TrimEnd('。', '.'))。"
+  if (!$Left -and !$WasMixed) { throw $why + '已经换过的都换回去了。有程序正在用这个文件夹里的文件，就先关掉它，再来一次' }
+  $script:IsHalf = $true
+  throw $why + $(if ($Left) { "这几个文件没能换回去：$($Left -join '、')" } else { '这次换过的都换回去了，但是上次没有换完，文件夹里还是新旧混在一起' }) + "$Where。先关掉正在用这个文件夹里文件的程序，再来一次"
 }
 
 # Upstream's own Codex catalogue follows its main branch, so Codex would fetch new code by
@@ -958,9 +1140,12 @@ function Install-Official([string]$Program) {
 
 # Asked right before a plugin is changed, with the result of a new look at it: the download can have
 # shown what is in it, and nothing else has to have stood still. Says whether there is still work.
+# The user's yes covers a plugin the way it was shown, and nothing that came to light after that.
 function Test-Due([string]$Id, $Now) {
   if ($Now.State -eq '正常') { return $false }
-  if ($Now.Id -cne $Id -and !($Replace -and $Now.CanReplace)) { throw "$($Now.Name)：$($Now.Detail)。$($Now.Advice)" }
+  $seen = $Agreed[$Id]
+  $isAgreed = $seen -and $Now.CanReplace -and $seen.Id -ceq $Now.Id -and $seen.Detail.StartsWith($Now.Detail, [StringComparison]::Ordinal)
+  if ($Now.Id -cne $Id -and !$isAgreed) { throw "$($Now.Name)：$($Now.Detail)。$($Now.Advice)" }
   return $true
 }
 
@@ -1029,7 +1214,7 @@ function Repair-Channel([string[]]$Bad) {
   # After a download too: until then the state of a plugin that was already there could not be told.
   if ($Bad | Where-Object { $_ -in 'pinned', 'claude-official', 'adapter' }) {
     # Only a plugin that is in use and has known contents is ever changed.
-    $plugin = Test-ClaudePlugin 'claude-official' $node
+    $plugin = Test-Loaded 'claude-official' $node
     if ($plugin.State -eq '正常' -and $plugin.Patch -cin 'stock', 'previous') {
       & $step '给官方插件打补丁…'
       $applied = Invoke-Program $node @($Adapter, 'apply') 15
@@ -1063,20 +1248,34 @@ function Repair-Channel([string[]]$Bad) {
   }
 }
 
+# One window at a time changes anything, in this folder or in the settings.
+function Enter-Turn {
+  $script:Lock = [Threading.Mutex]::new($false, 'Local\codex-claude-channel')
+  $isFree = try { $Lock.WaitOne(0) } catch { $true } # The window that held it was closed.
+  if ($isFree) { return }
+  Write-Host ''; Write-Host '另一个窗口正在安装或更新，这边没有做任何改动。等它做完，再检查一次。' -ForegroundColor Red
+  exit 2
+}
+function Exit-Turn { $Lock.ReleaseMutex(); $Lock.Dispose() }
+
 #endregion
 
 trap {
   Write-Host "中途出错，没有做完：$($_.Exception.GetBaseException().Message.TrimEnd('。', '.'))。再来一次试试。" -ForegroundColor Red
   exit 1
 }
-$needed = (Join-Path $OpenerSource '.claude-plugin\marketplace.json'), (Join-Path $OpenerSource 'codex-review\hooks\open-review.js'),
-  $Adapter, $Sidebar, (Join-Path $Here 'section\companion-section.mjs'), $Shim, $RuleTemplate
+$needed = @('.claude-plugin\marketplace.json') + @('.claude-plugin\plugin.json', 'hooks\hooks.json', 'hooks\open-review.js', 'scripts\ask-claude.mjs', 'scripts\update.mjs', 'scripts\update-state.mjs' | ForEach-Object { "codex-review\$_" }) | ForEach-Object { Join-Path $OpenerSource $_ }
+$needed += $Adapter, $Sidebar, (Join-Path $Here 'section\companion-section.mjs'), $Shim, $RuleTemplate
 if ($needed | Where-Object { !(Test-Path -LiteralPath $_ -PathType Leaf) }) {
   Write-Host '工具文件夹不完整，没有做任何改动。请重新下载整个项目，不要单独移动这个脚本。' -ForegroundColor Red
   exit 2
 }
 if ($Replace -and !$Repair) {
   Write-Host '-Replace 要和 -Repair 一起用，没有做任何改动。' -ForegroundColor Red
+  exit 2
+}
+if ($To -and (!$Update -or $To -notmatch '^v?\d{1,4}\.\d{1,4}\.\d{1,4}$')) {
+  Write-Host '-To 要和 -Update 一起用，后面写版本号，例如 -Update -To 1.2.0。没有做任何改动。' -ForegroundColor Red
   exit 2
 }
 if ($Here.StartsWith('\\')) {
@@ -1094,17 +1293,28 @@ foreach ($item in @('CLAUDE_CONFIG_DIR', $ClaudeHome), @('CLAUDE_CODE_PLUGIN_CAC
 }
 
 if ($Update) {
-  Write-Host '从 GitHub 取协作通道补丁的最新版…' -ForegroundColor White
-  try { Update-Folder } catch { Write-Host "没有更新。$($_.Exception.GetBaseException().Message)。" -ForegroundColor Red; exit 1 }
+  Write-Host '从 GitHub 取协作通道补丁的新版…' -ForegroundColor White
+  $isNew = $false; $IsHalf = $false; $failure = ''
+  Enter-Turn
+  try { $isNew = Update-Folder ($To -replace '^v') } catch { $failure = $_.Exception.GetBaseException().Message.TrimEnd('。', '.') } finally { Exit-Turn }
+  if ($failure) { Write-Host "没有更新成功。$failure。" -ForegroundColor Red; exit $(if ($IsHalf) { 1 } else { 2 }) }
   # What was just fetched does the rest. This here is still the old version.
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Here 'check-channel.ps1') -Repair
-  exit $LASTEXITCODE
+  $code = $LASTEXITCODE
+  if ($isNew -and $code) {
+    Write-Host ''; Write-Host '这个文件夹里已经换成新版，但是还没有装好，两个应用用的还是以前装的。照上面的说明处理好，再双击“安装或修复.cmd”，会接着装。' -ForegroundColor Red
+    exit 1
+  }
+  exit $code
 }
 if ($DownloadOnly) {
+  $failure = ''
+  Enter-Turn
   try {
     if (!(Get-Program 'git')) { throw '找不到 Git：https://git-scm.com' }
     Save-AllUpstream
-  } catch { Write-Host "$($_.Exception.GetBaseException().Message)。" -ForegroundColor Red; exit 1 }
+  } catch { $failure = $_.Exception.GetBaseException().Message.TrimEnd('。', '.') } finally { Exit-Turn }
+  if ($failure) { Write-Host "$failure。" -ForegroundColor Red; exit 1 }
   Write-Host "固定版本都在 $Pinned，没有改动任何设置。"
   exit 0
 }
@@ -1113,7 +1323,9 @@ Write-Host 'Claude 与 Codex 通道检查，大约要十几秒…' -ForegroundCo
 $results = @(Test-Channel)
 Show-Result $results
 $swap = @(if ($Replace) { $results | Where-Object { $_.CanReplace -and $_.Id -match '-(kept|user)$' } })
-$todo = @($results | Where-Object State -eq '异常' | ForEach-Object Id) + @($swap | ForEach-Object { $_.Id -replace '-(kept|user)$' })
+$Agreed = @{}
+foreach ($item in $swap) { $Agreed[($item.Id -replace '-(kept|user)$')] = $item }
+$todo = @($results | Where-Object State -eq '异常' | ForEach-Object Id) + @($Agreed.Keys)
 $failure = ''
 $isRepaired = $false
 if ($Repair -and $todo) {
@@ -1123,16 +1335,11 @@ if ($Repair -and $todo) {
     foreach ($line in $blockers) { Write-Host "  $line" }
     exit 2
   }
-  $lock = [Threading.Mutex]::new($false, 'Local\codex-claude-channel')
-  $isFree = try { $lock.WaitOne(0) } catch { $true } # The window that held it was closed.
-  if (!$isFree) {
-    Write-Host ''; Write-Host '另一个安装窗口正在安装，这边没有做任何改动。等它做完，再检查一次。' -ForegroundColor Red
-    exit 2
-  }
+  Enter-Turn
   Write-Host ''; Write-Host '开始安装或修复：'
   foreach ($item in $swap) { Write-Host "  会换成核对过的固定版：$($item.Name)（现在$($item.Detail -replace '，没有改动')）" }
   try { Repair-Channel $todo } catch { $failure = $_.Exception.GetBaseException().Message.TrimEnd('。', '.') }
-  finally { $lock.ReleaseMutex(); $lock.Dispose() }
+  finally { Exit-Turn }
   $results = @(Test-Channel)
   Write-Host ''; Write-Host '现在的结果：'
   Show-Result $results
