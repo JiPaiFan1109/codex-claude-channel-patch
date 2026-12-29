@@ -181,7 +181,9 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   // The extension asks, and its words lead to this folder and to the very command that is run next.
   const updater = join(home, ".claude/codex-claude-channel/codex-review/scripts/update.mjs"), update = (...args) => spawnSync("node", [updater, ...args], { cwd: run, env, encoding: "utf8", windowsHide: true, timeout: 120_000 });
   assert.equal(update("--look").status, 0); assert.deepEqual(JSON.parse(read(join(home, ".local/share/codex-review/update/state.json"))).guide, join(moved, "RESTORE.md"));
-  const wanted = / (-Update -To) 1\.2\.0$/m.exec(read(join(moved, "RESTORE.md")).split(/^## 更新$/m)[1])[1].split(" ");
+  const example = / (-Update -To) (\d+\.\d+\.\d+)$/m.exec(read(join(moved, "RESTORE.md")).split(/^## 更新$/m)[1]);
+  assert.equal(example?.[2], VERSION, "the guide should name the current release");
+  const wanted = example[1].split(" ");
   // The user said yes to one version. What is on its way after it stays out.
   writeFileSync(join(hub, "half-done.txt"), ""); git("add", "."); git("commit", "--quiet", "-m", "next");
   const rulesNow = [".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), script = read(join(moved, "check-channel.ps1")), updated = runFrom(moved, ...wanted, "9.9.9"), now = updated.stdout.slice(updated.stdout.indexOf("现在的结果"));

@@ -37,7 +37,7 @@
 - 每天在后台运行一次 `node scripts/update.mjs --look`，读 GitHub 上的版本标签，把最新的版本号记在 `~/.local/share/codex-review/update/state.json`。查的时候不带用户的登录信息和 Cookie，只沿用连接要用的代理、证书和镜像设置。
 - 有新版时，把一段提醒附在用户发的下一条消息旁边，Claude 答完后转告用户。Codex 送审时，`ask-claude.mjs` 也会打印同一段。两边合起来每天最多一次。
 - 只附在用户本人发的消息上。读写最多等一秒，出了错消息照样发出去。
-- `node scripts/update.mjs` 马上查一次。`--skip 1.2.0` 不再提醒这一版，不写版本号就是现在最新的那一版。`--off` 以后不查，`--on` 恢复。不要的那一版记在同一个文件夹的 `skipped.json`，不查就是那里有一个 `off.json`。`skipped.json` 认不出来时也当作不查。
+- `node scripts/update.mjs` 马上查一次。`--skip 1.3.0` 不再提醒这一版，不写版本号就是现在最新的那一版。`--off` 以后不查，`--on` 恢复。不要的那一版记在同一个文件夹的 `skipped.json`，不查就是那里有一个 `off.json`。`skipped.json` 认不出来时也当作不查。
 
 ## 检查和测试
 

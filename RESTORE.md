@@ -130,7 +130,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File '目标文件夹\check-chann
 应该有 15 行，全部是“正常”。检查时要在 Claude 的 Code 页开着至少一个对话，下面这一行才会是“正常”。它说明扩展真的在运行，分区也找到了：
 
 ```text
-[正常] Claude 侧栏的「协作复核」分区：Claude 复核扩展 1.2.0，「协作复核」可见，共 0 条。
+[正常] Claude 侧栏的「协作复核」分区：Claude 复核扩展 1.3.0，「协作复核」可见，共 0 条。
 ```
 
 如果写的是“现在没有打开的 Claude 对话，没有检查”，说明还没有验证到，请用户打开一个对话再检查一次。
@@ -291,11 +291,11 @@ check-channel.ps1 -Update
    git ls-remote --tags --refs https://github.com/JiPaiFan1109/codex-claude-channel-patch | Select-String '/v(\d{1,4}\.\d{1,4}\.\d{1,4})$' | ForEach-Object { [version]$_.Matches[0].Groups[1].Value } | Sort-Object | Select-Object -Last 1 | ForEach-Object { "$_" }
    ```
 
-2. 告诉用户那一版改了什么，有没有要用户自己动手的。看 GitHub 上那一版的更新记录，地址是 `https://github.com/JiPaiFan1109/codex-claude-channel-patch/blob/v1.2.0/CHANGELOG.md`，把 `v1.2.0` 换成那一版。只讲比现在装的更新的那几段。用户还想更新，再往下。
+2. 告诉用户那一版改了什么，有没有要用户自己动手的。看 GitHub 上那一版的更新记录，地址是 `https://github.com/JiPaiFan1109/codex-claude-channel-patch/blob/v1.3.0/CHANGELOG.md`，把 `v1.3.0` 换成那一版。只讲比现在装的更新的那几段。用户还想更新，再往下。
 3. 运行，最后写用户同意的那一版：
 
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File '本项目的文件夹\check-channel.ps1' -Update -To 1.2.0
+   powershell -NoProfile -ExecutionPolicy Bypass -File '本项目的文件夹\check-channel.ps1' -Update -To 1.3.0
    ```
 
    它从 GitHub 只取这一版，换掉文件夹里的文件，接着照第 2 步的办法安装。超时，还有“用户自己装过、写过的东西，不要替他换”，都和第 2 步一样。
@@ -328,7 +328,7 @@ check-channel.ps1 -Update
 | “从 GitHub 下载没有成功” | 看后面 Git 的原话。多半是连不上，过一会儿再来。浏览器却打得开 GitHub 的，请用户在 VPN 软件里打开“系统代理”再来 |
 | “没有发布过” | 版本号写错了，或者那一版已经收回。再查一次最新的是哪一版，重新问用户 |
 | “里面写的不是这个版本号” | 那一版发布时出了错，先不要更新，告诉用户 |
-| 参数 `-Update` 不认识 | 装的是 1.0.0，还不会自己更新。照 `README.md` 的“更新”里写给 1.0.0 的办法先换到 1.2.0，再从第 1 步开始。`-Into` 的退出码：0 是换好了，3 是本来就是那一版，2 是没有换，1 是新旧混在一起，再运行一次同一条命令 |
+| 参数 `-Update` 不认识 | 装的是 1.0.0，还不会自己更新。照 `README.md` 的“更新”里写给 1.0.0 的办法先换到 1.3.0，再从第 1 步开始。`-Into` 的退出码：0 是换好了，3 是本来就是那一版，2 是没有换，1 是新旧混在一起，再运行一次同一条命令 |
 | 找不到本项目的文件夹 | 两边的全局规则里写着它的位置。文件夹已经没有了，就照第 2 步重新下载、安装 |
 
 脚本自己也运行不了，用户又要换回原来的，才手工来。记录是 `pinned\update-unfinished.json`：`kept` 是原来的文件在 `pinned` 里的哪个文件夹，`before` 和 `after` 是每个文件换之前、换之后的 SHA-256，空着表示没有这个文件。
@@ -340,8 +340,8 @@ check-channel.ps1 -Update
 
 用户不想更新时：
 
-- 不要这一版：在 PowerShell 里运行 `node "$HOME\.claude\codex-claude-channel\codex-review\scripts\update.mjs" --skip 1.2.0`，最后写他不要的那一版。出了更新的版本才会再提醒。
-- 以后都不要查：把 `--skip 1.2.0` 换成 `--off`。想恢复就用 `--on`。
+- 不要这一版：在 PowerShell 里运行 `node "$HOME\.claude\codex-claude-channel\codex-review\scripts\update.mjs" --skip 1.3.0`，最后写他不要的那一版。出了更新的版本才会再提醒。
+- 以后都不要查：把 `--skip 1.3.0` 换成 `--off`。想恢复就用 `--on`。
 - 只是现在没空：什么都不用运行，第二天会再提醒。
 
 ## 换用更新的插件版本

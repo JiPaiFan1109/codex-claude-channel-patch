@@ -3,7 +3,7 @@
 // the user. It asks for the version tags, sends nothing about this computer, and never installs anything.
 //   node update.mjs          ask now and say what is there; exit code 4 when there is a newer one
 //   node update.mjs --look   ask, unless somebody did today; the extension runs this
-//   node update.mjs --skip 1.2.0   no more reminders of that version, or of the newest when none is named
+//   node update.mjs --skip 1.3.0   no more reminders of that version, or of the newest when none is named
 //   node update.mjs --off    never ask again; --on takes that back
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -139,7 +139,7 @@ export async function look(folder, { ms = 15_000, clock = Date.now, home = homed
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: { look: { type: "boolean" }, skip: { type: "boolean" }, off: { type: "boolean" }, on: { type: "boolean" } } });
   // Whoever writes two at once, or one without its dashes, would think that it was done.
-  if (Object.keys(values).length > 1 || positionals.length > (values.skip ? 1 : 0)) { console.log("没有做。一次只用一个开关：--skip 1.2.0、--off 或者 --on。"); return 2; }
+  if (Object.keys(values).length > 1 || positionals.length > (values.skip ? 1 : 0)) { console.log("没有做。一次只用一个开关：--skip 1.3.0、--off 或者 --on。"); return 2; }
   const home = homedir(), folder = join(home, ".local", "share", "codex-review", "update"), choices = readChoices(folder);
   if (values.look) {
     if (isStale(readState(folder), choices, Date.now())) await look(folder);
@@ -148,7 +148,7 @@ async function main() {
   if (values.skip) {
     // By now there may be a newer one than the user turned down, or than the last look found.
     const named = /^v?(\d{1,4}\.\d{1,4}\.\d{1,4})$/.exec(positionals[0])?.[1];
-    if (positionals.length && !named) { console.log("版本号要写成 1.2.0 这样。"); return 2; }
+    if (positionals.length && !named) { console.log("版本号要写成 1.3.0 这样。"); return 2; }
     const latest = named ?? (choices.off ? undefined : await findNewest(10_000) ?? readState(folder).latest);
     if (!isNewer(latest, VERSION)) { console.log("现在没有要提醒的新版。"); return 0; }
     // The user may have decided something else while GitHub was asked.

@@ -9,7 +9,7 @@ param(
   [string[]]$Replace,
   # 先把这个文件夹更新到 GitHub 上发布的最新一版，再安装或修复。
   [switch]$Update,
-  # 和 -Update 一起用：只更新到用户同意的这一版，例如 -To 1.2.0。
+  # 和 -Update 一起用：只更新到用户同意的这一版，例如 -To 1.3.0。
   [string]$To,
   # 把这个文件夹里的这一版换到另一个文件夹里，只换文件，不安装。更新时由旧版来运行。
   [string]$Into,
@@ -95,7 +95,7 @@ $ClaudePlugins = @{
     From = $BridgeSource; Folder = 'plugins\multi-agent-bridge'; Stock = $BridgePlugin }
   'claude-official' = @{ Name = 'Claude 里的 Codex 官方插件'; Key = $Official; Version = '1.0.6'; Needed = 'scripts\codex-companion.mjs'
     From = 'openai/codex-plugin-cc#v1.0.6'; Folder = ''; Stock = '' }
-  'opener' = @{ Name = '说“审核”自动开 Claude 对话'; Key = $Opener; Version = '1.2.0'; Needed = 'scripts\ask-claude.mjs'
+  'opener' = @{ Name = '说“审核”自动开 Claude 对话'; Key = $Opener; Version = '1.3.0'; Needed = 'scripts\ask-claude.mjs'
     From = $LocalPlugins; Folder = 'codex-review'; Stock = (Join-Path $OpenerSource 'codex-review') }
 }
 
@@ -1127,7 +1127,7 @@ function New-WorkFolder([string]$Place) {
 function Remove-WorkFolder([string]$Folder) { if (Test-There (Join-Path $Folder $WorkMark)) { Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue } }
 
 # Downloads a released version, and says where it is: the one the user said yes to, or else the newest. Only a tag like
-# v1.2.0 is a release. What else lies on the main branch may not be ready. No other Git gets in between, for it is a clone of its own.
+# v1.3.0 is a release. What else lies on the main branch may not be ready. No other Git gets in between, for it is a clone of its own.
 function Save-Release([string]$Wanted) {
   Enter-Update $Here
   $env:GIT_TERMINAL_PROMPT = '0'; $env:GCM_INTERACTIVE = 'never' # What is fetched here is public, so nobody has to log in.
@@ -1539,7 +1539,7 @@ if ($Replace -and !$Repair) {
 }
 if ($To -and (!$Update -or $To -notmatch '^v?\d{1,4}\.\d{1,4}\.\d{1,4}$')) {
   # After a comma and a space, the next one of several numbers ends up here.
-  Write-Host $(if ($Replace) { '几个编号之间只用逗号隔开，不要有空格，例如 -Replace p1a2b3c4d,p5e6f7a8b。没有做任何改动。' } else { '-To 要和 -Update 一起用，后面写版本号，例如 -Update -To 1.2.0。没有做任何改动。' }) -ForegroundColor Red
+  Write-Host $(if ($Replace) { '几个编号之间只用逗号隔开，不要有空格，例如 -Replace p1a2b3c4d,p5e6f7a8b。没有做任何改动。' } else { '-To 要和 -Update 一起用，后面写版本号，例如 -Update -To 1.3.0。没有做任何改动。' }) -ForegroundColor Red
   exit 2
 }
 if ($Here.StartsWith('\\')) {

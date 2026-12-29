@@ -58,7 +58,7 @@ Claude 审完时如果 Codex 关着，桥接明确说没发出去，Claude 会�
 
 本项目更新以后，Claude 或 Codex 会在回答的最后提一句，例如：
 
-> 另外，你装的协作通道补丁是 1.1.0，已经有新版 1.2.0 了。要现在更新吗？
+> 另外，你装的协作通道补丁是 1.2.0，已经有新版 1.3.0 了。要现在更新吗？
 
 你同意了它才更新，见“[更新](#更新)”。
 
@@ -136,15 +136,15 @@ Claude 审完时如果 Codex 关着，桥接明确说没发出去，Claude 会�
 
 **1.0.0 还没有这个功能**，要自己更新一次，用 Git 下载的、用 ZIP 装的都一样：
 
-1. 打开这个文件夹，在上方的地址栏里输入 `powershell` 按回车，粘贴下面三条，也可以让 AI 替你运行。第一条选一个新的临时目录，第二条下载 1.2.0，第三条在下载成功后更新当前文件夹。
+1. 打开这个文件夹，在上方的地址栏里输入 `powershell` 按回车，粘贴下面三条，也可以让 AI 替你运行。第一条选一个新的临时目录，第二条下载 1.3.0，第三条在下载成功后更新当前文件夹。
 
    ```powershell
    $stage = Join-Path $env:TEMP ("channel-" + [guid]::NewGuid())
-   git -c advice.detachedHead=false clone --quiet --branch v1.2.0 https://github.com/JiPaiFan1109/codex-claude-channel-patch.git "$stage"
+   git -c advice.detachedHead=false clone --quiet --branch v1.3.0 https://github.com/JiPaiFan1109/codex-claude-channel-patch.git "$stage"
    if ($LASTEXITCODE -eq 0) { powershell -NoProfile -ExecutionPolicy Bypass -File "$stage\check-channel.ps1" -Into . }
    ```
 
-2. 看到“从 1.0.0 更新到了 1.2.0”以后，双击 `安装或修复.cmd`，再重开两个应用。
+2. 看到“从 1.0.0 更新到了 1.3.0”以后，双击 `安装或修复.cmd`，再重开两个应用。
 
 不想让它查新版，在 PowerShell 里运行下面这条，或者让 AI 替你运行。把 `--off` 换成 `--on` 就恢复。
 
