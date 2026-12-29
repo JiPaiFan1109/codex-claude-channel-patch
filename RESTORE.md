@@ -130,7 +130,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File '目标文件夹\check-chann
 应该有 15 行，全部是“正常”。检查时要在 Claude 的 Code 页开着至少一个对话，下面这一行才会是“正常”。它说明扩展真的在运行，分区也找到了：
 
 ```text
-[正常] Claude 侧栏的「协作复核」分区：Claude 复核扩展 1.1.0，「协作复核」可见，共 0 条。
+[正常] Claude 侧栏的「协作复核」分区：Claude 复核扩展 1.2.0，「协作复核」可见，共 0 条。
 ```
 
 如果写的是“现在没有打开的 Claude 对话，没有检查”，说明还没有验证到，请用户打开一个对话再检查一次。
@@ -190,6 +190,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File '目标文件夹\check-chann
 没有对话响应时，脚本用 `claude://` 链接打开 Claude。还是不行，就在 Claude 里填好一条草稿，等用户按回车。
 
 结论能自动发回，靠的是 Codex 运行命令时自带的 `CODEX_THREAD_ID`。没有它（例如在普通终端里手动运行脚本）也能送审，但结论只留在 Claude 的对话里。
+
+**Codex 关闭时的回信**
+
+Claude 的 `hooks/resend.mjs` 只在桥接明确告知没有送出且可以稍后再试时，才把消息存入 `~/.local/share/codex-review/outbox`。提醒用户留一个 Code 对话开着，在 Codex 里打开任意一个聊天。未确认时先核对原聊天。不要因为没有收到回执就重复发送。用 `-Repair` 无法找回旧版没有存下的消息。详见[补发规则](plugin/codex-review/README.md#codex-没打开时自动补发)。
 
 **Claude 找 Codex**
 
@@ -324,7 +328,7 @@ check-channel.ps1 -Update
 | “从 GitHub 下载没有成功” | 看后面 Git 的原话。多半是连不上，过一会儿再来。浏览器却打得开 GitHub 的，请用户在 VPN 软件里打开“系统代理”再来 |
 | “没有发布过” | 版本号写错了，或者那一版已经收回。再查一次最新的是哪一版，重新问用户 |
 | “里面写的不是这个版本号” | 那一版发布时出了错，先不要更新，告诉用户 |
-| 参数 `-Update` 不认识 | 装的是 1.0.0，还不会自己更新。照 `README.md` 的“更新”里写给 1.0.0 的办法先换到 1.1.0，再从第 1 步开始。`-Into` 的退出码：0 是换好了，3 是本来就是那一版，2 是没有换，1 是新旧混在一起，再运行一次同一条命令 |
+| 参数 `-Update` 不认识 | 装的是 1.0.0，还不会自己更新。照 `README.md` 的“更新”里写给 1.0.0 的办法先换到 1.2.0，再从第 1 步开始。`-Into` 的退出码：0 是换好了，3 是本来就是那一版，2 是没有换，1 是新旧混在一起，再运行一次同一条命令 |
 | 找不到本项目的文件夹 | 两边的全局规则里写着它的位置。文件夹已经没有了，就照第 2 步重新下载、安装 |
 
 脚本自己也运行不了，用户又要换回原来的，才手工来。记录是 `pinned\update-unfinished.json`：`kept` 是原来的文件在 `pinned` 里的哪个文件夹，`before` 和 `after` 是每个文件换之前、换之后的 SHA-256，空着表示没有这个文件。
@@ -415,7 +419,7 @@ node "$tool\section\apply-companion.mjs" restore                     # 还原官
 **4. 删文件。** 逐项问用户，同意的才删：
 
 - `~/.claude/CLAUDE.md` 和 `~/.codex/AGENTS.md` 里，从 `<!-- codex-claude-channel:start` 那一行到 `<!-- codex-claude-channel:end -->` 那一行，连同这两行。其余内容不动。用户改过这一节的，先给他看一眼。
-- `~/.claude/codex-claude-channel` 和 `~/.local/share/codex-review`。前一个还有插件从那里加载时，不要删。
+- `~/.claude/codex-claude-channel` 和 `~/.local/share/codex-review`。前一个还有插件从那里加载时，不要删。后一个的 `outbox` 可能有未送达的结论和未读回执，先请用户核对。
 - `~/.local/share/multi-agent-bridge`，两边互发的消息记录，删了找不回来。桥接插件还留着的（Claude 和 Codex 任何一边），不要删，它还在用。旁边有 `old-codex-claude-desktop-bridge-…` 或 `old-claude-codex-bridge-…` 的，是旧版的消息记录。
 - `~/.claude/plugins/data` 里的 `multi-agent-bridge-keeveeg` 和 `codex-openai-codex`，插件自己保存的数据，后一个是 Codex 任务记录。插件还留着的，不要删它的。
 - `~/.claude/plugins/cache` 里的 `codex-claude-channel`、`keeveeg` 和 `openai-codex`，Claude 留下的插件副本。从那个来源装的插件都卸掉了才删。

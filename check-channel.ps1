@@ -95,7 +95,7 @@ $ClaudePlugins = @{
     From = $BridgeSource; Folder = 'plugins\multi-agent-bridge'; Stock = $BridgePlugin }
   'claude-official' = @{ Name = 'Claude 里的 Codex 官方插件'; Key = $Official; Version = '1.0.6'; Needed = 'scripts\codex-companion.mjs'
     From = 'openai/codex-plugin-cc#v1.0.6'; Folder = ''; Stock = '' }
-  'opener' = @{ Name = '说“审核”自动开 Claude 对话'; Key = $Opener; Version = '1.1.0'; Needed = 'scripts\ask-claude.mjs'
+  'opener' = @{ Name = '说“审核”自动开 Claude 对话'; Key = $Opener; Version = '1.2.0'; Needed = 'scripts\ask-claude.mjs'
     From = $LocalPlugins; Folder = 'codex-review'; Stock = (Join-Path $OpenerSource 'codex-review') }
 }
 
@@ -1589,7 +1589,7 @@ if ($Update) {
   }
   exit $code
 }
-$needed = @('.claude-plugin\marketplace.json') + @('.claude-plugin\plugin.json', 'hooks\hooks.json', 'hooks\open-review.js', 'scripts\ask-claude.mjs', 'scripts\update.mjs', 'scripts\update-state.mjs' | ForEach-Object { "codex-review\$_" }) | ForEach-Object { Join-Path $OpenerSource $_ }
+$needed = @('.claude-plugin\marketplace.json') + @('.claude-plugin\plugin.json', 'hooks\hooks.json', 'hooks\open-review.js', 'hooks\resend.mjs', 'scripts\ask-claude.mjs', 'scripts\update.mjs', 'scripts\update-state.mjs' | ForEach-Object { "codex-review\$_" }) | ForEach-Object { Join-Path $OpenerSource $_ }
 $needed += $Adapter, $Sidebar, (Join-Path $Here 'section\companion-section.mjs'), $Shim, $RuleTemplate
 if ($needed | Where-Object { !(Test-Path -LiteralPath $_ -PathType Leaf) }) {
   $cut = if (Get-Unfinished $Here) { Test-Version } # The new files can still be missing then, and another download would not help.

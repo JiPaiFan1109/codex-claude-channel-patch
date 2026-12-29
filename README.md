@@ -26,6 +26,15 @@
 4. 审完，结论回到原来的 Codex 聊天。第一行是“同意”或“不同意”，下面是问题、位置和依据。Codex 接着向你汇报。
 5. 改完再说一次“审核”，会送进同一个 Claude 对话，它记得上次审过什么。
 
+### Codex 没打开时
+
+Claude 审完时如果 Codex 关着，桥接明确说没发出去，Claude 会先把结论存在这台电脑上。下次打开 Codex，**留一个 Claude 桌面版 Code 对话开着**，通常约一分钟就会补发到原聊天。Codex 停在空白页时，点开任意一个聊天。两边都关了也能等，重新打开后才会继续。
+
+- 原来的 Claude 对话已关闭时，另一个对话可以代发。补发的结论会标注写下的时间。代码改过后，请重新核对提交号。
+- 收到“没有确认”的提示时，先看原来的 Codex 聊天。确实没有收到，再请 Claude 重发。聊天已删除或归档时，先恢复它，或指定另一个聊天。
+- 不想补发了，可以让 Claude 取消对应的待发记录。已交给桥接的内容无法撤回。等满 7 天仍未送到就会停止并提示。
+- 自动补发也适用于其他由 Claude 主对话通过桥接发往本机 Codex 的消息。仅在升级后生效，旧版没有存下的内容需要手动重发。
+
 ### 在 Claude 里交给 Codex
 
 你说“让 Codex 复核一下”，或者用 `/codex:` 开头的命令。Codex 做完，结果自动带回 Claude 的对话。
@@ -127,15 +136,15 @@
 
 **1.0.0 还没有这个功能**，要自己更新一次，用 Git 下载的、用 ZIP 装的都一样：
 
-1. 打开这个文件夹，在上方的地址栏里输入 `powershell` 按回车，粘贴下面三条，也可以让 AI 替你运行。第一条清掉上次没有下载完的，第二条把 1.1.0 下载到临时文件夹，第三条用它换掉这个文件夹里的旧文件，规矩和上面说的一样。
+1. 打开这个文件夹，在上方的地址栏里输入 `powershell` 按回车，粘贴下面三条，也可以让 AI 替你运行。第一条选一个新的临时目录，第二条下载 1.2.0，第三条在下载成功后更新当前文件夹。
 
    ```powershell
-   Remove-Item "$env:TEMP\channel-1.1.0" -Recurse -Force -ErrorAction SilentlyContinue
-   git -c advice.detachedHead=false clone --quiet --branch v1.1.0 https://github.com/JiPaiFan1109/codex-claude-channel-patch.git "$env:TEMP\channel-1.1.0"
-   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\channel-1.1.0\check-channel.ps1" -Into .
+   $stage = Join-Path $env:TEMP ("channel-" + [guid]::NewGuid())
+   git -c advice.detachedHead=false clone --quiet --branch v1.2.0 https://github.com/JiPaiFan1109/codex-claude-channel-patch.git "$stage"
+   if ($LASTEXITCODE -eq 0) { powershell -NoProfile -ExecutionPolicy Bypass -File "$stage\check-channel.ps1" -Into . }
    ```
 
-2. 看到“从 1.0.0 更新到了 1.1.0”以后，双击 `安装或修复.cmd`，再重开两个应用。
+2. 看到“从 1.0.0 更新到了 1.2.0”以后，双击 `安装或修复.cmd`，再重开两个应用。
 
 不想让它查新版，在 PowerShell 里运行下面这条，或者让 AI 替你运行。把 `--off` 换成 `--on` 就恢复。
 
@@ -208,12 +217,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\check-channel.ps1 -Repair 
 
 **隐私**
 
-协作时，项目内容会同时发给两家公司的 AI。两边互发的消息以明文保存在本机的 `~/.local/share/multi-agent-bridge`，不会自动清除，不要在里面写密码和密钥。本项目自己不收集、也不上传你的任何东西。它每天向 GitHub 查一次版本号，不带你的登录信息，和没有登录时打开 GitHub 网页一样，对方能看到你的网络地址。你给 Git 设过 GitHub 的镜像网址时，问的是那个镜像。不想让它查，见“[更新](#更新)”。
+协作时，项目内容会同时发给两家公司的 AI。两边互发的消息以明文保存在本机的 `~/.local/share/multi-agent-bridge`，不会自动清除，不要在里面写密码和密钥。待补发消息和回执还会以明文保存在 `~/.local/share/codex-review/outbox`。原对话下次收到说明后清理，未读回执约 30 天后清理，损坏的副本留给你核对。详见[补发规则](plugin/codex-review/README.md#codex-没打开时自动补发)。它每天向 GitHub 查一次版本号，不带你的登录信息，和没有登录时打开 GitHub 网页一样，对方能看到你的网络地址。你给 Git 设过 GitHub 的镜像网址时，问的是那个镜像。不想让它查，见“[更新](#更新)”。
 
 **安全**
 
 - “只读复核”是写给 Claude 的要求，不是技术上的隔离。Claude 仍然受你自己的权限设置约束。
-- 同一个 Windows 用户运行的任何程序，都能往请求文件夹里写文件，从而让 Claude 开一个复核对话。只在你信任的电脑上用。
+- 同一个 Windows 用户运行的任何程序，都能往请求文件夹里写文件，也能改待发记录，可能让 Claude 开新对话或发消息。只在你信任的电脑上用。
 
 **验证到什么程度**
 
@@ -222,8 +231,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\check-channel.ps1 -Repair 
 | 说“审核”后自动开对话、续用原对话、结论发回、两边自动归类 | **真实窗口**：作者每天在用自用版。公开版这部分代码基本相同，另外加上了新版提醒，安装方式也是另外做的 |
 | 从空白环境安装，重复安装，移动文件夹或丢了文件后修复，换掉别的版本或被改过的官方插件，照说明卸载 | **模拟的用户文件夹**：用真实的 Claude 和 Codex 命令行装过，没有打开窗口 |
 | 换 Codex 账号后用新账号，分区还在 | **真实窗口**：作者用自用版换过一次账号，在一个以前没用过的文件夹里交了一个任务，用的是新账号，分区也还在。公开版换账号的代码不完全一样，还没有在日常使用里跑过。这三点只用真实的 Codex 程序和模拟的登录测过：在换账号之前就用过的项目里交任务，接着聊换账号之前的任务，新任务排在最上面 |
+| Codex 打开后自动补发 | 在隔离的用户文件夹里用真实的 Claude 程序和桥接插件测试。模型和 Codex 收件端由本机程序模拟，覆盖手动重发与补发同时发生、对话退出后恢复回执。没有用登录中的真实 Codex 聊天做收发测试 |
 | 任务并发和取消 | **后台程序**：真实的 Codex 程序，登录和模型是模拟的 |
-| 告诉你有新版，更新本项目 | **后台程序**：真实的 Claude 命令行加模拟的模型，提醒送到了模型那里，一天一次，只跟着你自己发的消息。Codex 那边只核对了送审命令打印的内容。从旧版更新到新版，在模拟的用户文件夹里用真实的 Claude 和 Codex 命令行走过，GitHub 用本机的仓库代替。换到一半被关掉，或者有文件正被别的程序用着，都换得回去；真的断电、磁盘写满没有试过。还没有出过下一版，真实窗口里还没有见过 |
+| 告诉你有新版，更新本项目 | **后台程序**：真实的 Claude 命令行加模拟的模型，提醒送到了模型那里，一天一次，只跟着你自己发的消息。Codex 那边只核对了送审命令打印的内容。从旧版更新到新版，在模拟的用户文件夹里用真实的 Claude 和 Codex 命令行走过，GitHub 用本机的仓库代替。换到一半被关掉，或者有文件正被别的程序用着，都换得回去；真的断电、磁盘写满没有试过。本次没有在真实窗口里检查新版提醒 |
 | 换 Claude 账号，Claude 完全没开时自动打开，按回车的备用办法 | **只有自动测试**：核对了打开的链接和参数，没有在真实窗口里走过一遍 |
 | 安装程序建的 Codex 分区显示在侧栏 | **没有在真实窗口里看过**：接口返回建好了，侧栏怎么显示只核对过界面代码 |
 | Codex 把侧栏分区按账号存到云端 | 没有试过。Codex 桌面版的代码里有这样一个开关，作者的电脑上没有打开。打开以后，自动归类和排在最上面可能不起作用，任务照常能用 |
@@ -242,6 +252,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\check-channel.ps1 -Repair 
 | 说了“审核”，Codex 却让你先去 Claude 开对话 | 那个聊天可能还记着旧规则。对它说：“重新读一遍全局规则，再送审。” |
 | Codex 说已经送出，Claude 里没有新对话 | 先看「协作复核」里原来的项目对话，续用时不会新开 |
 | 审完了，Codex 没有汇报 | 去 Claude 的复核对话里看，结论也写在那里 |
+| 审完后没有收到结论 | 确认 Claude 的 Code 页有对话开着，在 Codex 点开一个聊天后等一两分钟。仍没收到，到原来的 Claude 复核对话里查回执。两边都确认没有收到后再重发 |
 | 安装时说连不上 GitHub，或者下载失败 | 已经自动试过三次了。等网络好了再双击一次 `安装或修复.cmd`，会接着做完。浏览器打得开 GitHub，这里却一直连不上的，在 VPN 软件里打开“系统代理”再来一次 |
 | 修复时提示文件正在使用，或者不让写 | 完全退出 Codex，再修复一次。还是这样，就看看 `.codex` 文件夹里的 `config.toml` 是不是只读 |
 | Codex 说找不到 `ask-claude.mjs` | Claude 的设置被清理过。双击 `安装或修复.cmd`，重开 Claude，再说一次“审核” |

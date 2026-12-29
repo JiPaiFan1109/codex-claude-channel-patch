@@ -82,6 +82,9 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   assert.ok(existsSync(desk));
 
   const settings = JSON.parse(read(settingsFile));
+  const installedResend = join(home, ".claude/codex-claude-channel/codex-review/hooks/resend.mjs");
+  assert.equal(read(installedResend), read("plugin/codex-review/hooks/resend.mjs"));
+  assert.match(read(installedResend), /export function watchOutbox/);
   assert.equal(settings.theme, "dark");
   assert.deepEqual(settings.enabledPlugins, { "multi-agent-bridge@keeveeg": true, "codex-review@codex-claude-channel": true, "codex@openai-codex": true });
   assert.ok(read(join(home, ".claude/CLAUDE.md")).startsWith("# 我原来的规则\n\n<!-- codex-claude-channel:start "));
@@ -185,6 +188,7 @@ test("an empty profile ends up with the whole channel, and later runs respect wh
   assert.equal(updated.status, 0, updated.stdout + updated.stderr);
   assert.ok(updated.stdout.includes(`从 ${VERSION} 更新到了 9.9.9`), updated.stdout); assert.match(now, /\[正常\] 这个文件夹里的协作通道补丁：9\.9\.9，是最新的。/); assert.doesNotMatch(now, /\[异常\]/); assert.ok(!existsSync(join(moved, "half-done.txt")));
   assert.match(read(join(home, ".claude/codex-claude-channel/codex-review/scripts/update-state.mjs")), /VERSION = "9\.9\.9"/);
+  assert.equal(read(installedResend), read("plugin/codex-review/hooks/resend.mjs"));
   assert.equal(JSON.parse(read(join(home, ".claude/plugins/installed_plugins.json"))).plugins["codex-review@codex-claude-channel"][0].version, "9.9.9");
   assert.deepEqual([".claude/CLAUDE.md", ".codex/AGENTS.md"].map(name => read(join(home, name))), rulesNow);
   // What was there before is kept, for nobody can tell what the user changed in it. Nothing else is left of the update.

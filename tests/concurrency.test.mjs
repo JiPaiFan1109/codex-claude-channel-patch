@@ -4,7 +4,7 @@ import {readFileSync} from "node:fs";
 import {randomUUID} from "node:crypto";
 import {setImmediate as next} from "node:timers/promises";
 // Older Node versions take a .js file for CommonJS, so this one comes in as text, which cannot find what is beside it.
-const js=readFileSync("plugin/codex-review/hooks/open-review.js","utf8").replace("../scripts/",new URL("../plugin/codex-review/scripts/",import.meta.url).href);
+const js=readFileSync("plugin/codex-review/hooks/open-review.js","utf8").replace("../scripts/",new URL("../plugin/codex-review/scripts/",import.meta.url).href).replace("./resend.mjs",new URL("../plugin/codex-review/hooks/resend.mjs",import.meta.url).href);
 const {register}=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
 const OLD="local_"+randomUUID();
 
@@ -29,7 +29,7 @@ function group({ initial={}, starts, send, lookup, conflict=0, badRead=0, stat, 
     const $={
       env:{get:async k=>k==="USERPROFILE"?"memory":"claude-desktop"},
       state:{get:async()=>({value:"auto",version:1})},
-      clock:{now:async()=>now,every:(ms,fn)=>{config.tick=fn;return {cancel(){}}},
+      clock:{now:async()=>now,every:(ms,fn)=>{config.tick??=fn;return {cancel(){}}},
         sleep:async ms=>{events.push({name:"sleep",ms});await next()},
         after:(ms,fn)=>{const a={at:now+ms,fn,cancel(){a.skip=true}};config.alarms.push(a);return a}},
       fs:{

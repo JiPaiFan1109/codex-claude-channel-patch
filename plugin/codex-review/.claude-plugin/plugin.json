@@ -1,8 +1,8 @@
 {
   "name": "codex-review",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": { "name": "codex-claude-channel-patch" },
   "homepage": "https://github.com/JiPaiFan1109/codex-claude-channel-patch",
   "license": "MIT",
-  "description": "Reuses project review conversations and files newly created ones under 协作复核."
+  "description": "Reuses project review conversations and retries confirmed offline returns to Codex."
 }

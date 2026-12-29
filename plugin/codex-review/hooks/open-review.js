@@ -6,6 +6,8 @@
 // It also sees to it that the user hears of a newer version of this project, see newsFor.
 import { VERSION, choicesIn, claimOf, isStale, newsIn, stateIn } from "../scripts/update-state.mjs";
 
+import { registerSend, onPrompt, watchOutbox } from "./resend.mjs";
+
 const POLL_MS = 1_500;
 const YIELD_MS = 4_000; // a conversation in auto mode goes first: its review needs no clicks
 const STALE_MS = 90_000; // ask-claude.mjs has withdrawn an unclaimed request by then
@@ -404,6 +406,7 @@ function isFromUser(event) {
 }
 
 export function register(on) {
+  const outbox = {};
   const state = { home: "", profile: "", timer: null, isPolling: false, failed: new Set(), nextLook: 0 };
   on("session.start", async ($, event, next) => {
     const result = await next(event);
@@ -417,10 +420,12 @@ export function register(on) {
       state.isPolling = true;
       try { await poll($, state); } catch { /* The next poll tries again. */ } finally { state.isPolling = false; }
     });
+    watchOutbox($, outbox, profile);
     return result;
   });
+  registerSend(on, outbox);
   on("prompt.submit", async ($, event, next) => {
     const news = state.home && isFromUser(event) ? await optional($, expired => newsFor($, state, expired), "", 1_000) : "";
-    return next(news ? { ...event, context: [...(event.context ?? []), news] } : event);
+    return onPrompt($, news ? { ...event, context: [...(event.context ?? []), news] } : event, next, outbox);
   });
 }

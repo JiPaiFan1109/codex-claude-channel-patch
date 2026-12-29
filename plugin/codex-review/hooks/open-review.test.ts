@@ -53,6 +53,7 @@ const world = async ($: any, on: any, { mode = 'auto', files = {}, tools = {}, e
   on('state.get', () => ({ value: { value: mode, version: 1 } }))
   on('process.run', async (_: any, e: any) => { runs.push([...e.argv]); await update(); return { value: { exitCode: 0, stdout: '', stderr: '' } } })
   on('prompt.submit', (_: any, e: any) => { submitted.push(e.text); prompts.push(e); return tools.submit?.(e) ?? { text: e.text } })
+  on('session.id', () => ({ value: SELF }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('tool.call', (_: any, e: any) => {
     calls.push(e)
@@ -537,6 +538,18 @@ for (const [why,detail,status,action] of [
 const known = { looked: 1_000_000, latest: '9.0.0' }
 const NEWS = newsIn(known, {}, 'C:\\Users\\someone')
 const say = ($: any, text: string, more: any = {}) => $.prompt.submit({ text, origin: { kind: 'composer' }, ...more })
+
+test('a receipt, version news and existing context reach the writer together, once', async ($, on) => {
+  const name = `outbox/${SELF}.${ID}.json`
+  const receipt = { session: SELF, target_id: ID, message_id: ID, state: 'sent', items: [{ at: 500, text: 'ok' }], ended: 700 }
+  const it = await world($, on, { files: { 'update/state.json': known, [name]: receipt } })
+  await say($, '查回执', { context: ['已有说明'] })
+  const context = it.prompts[0].context
+  expect(context.slice(0, 2)).toEqual(['已有说明', NEWS])
+  expect(context[2]).toContain('自动补发到原来的 Codex 聊天')
+  await say($, '继续')
+  expect(it.prompts[1].context).toBe(undefined)
+})
 
 test('what the user writes first carries the news of a newer version, and nothing else does', async ($, on) => {
   const it = await world($, on, { files: { 'update/state.json': known } })

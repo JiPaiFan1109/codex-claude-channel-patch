@@ -1,6 +1,6 @@
 // What the extension and the scripts agree on about newer versions of this project. The extension
 // has no Node, so nothing in here touches a file, a program or the network.
-export const VERSION = "1.1.0";
+export const VERSION = "1.2.0";
 export const REPOSITORY = "https://github.com/JiPaiFan1109/codex-claude-channel-patch";
 export const DAY_MS = 86_400_000;
 
